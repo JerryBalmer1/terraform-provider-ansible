@@ -1,0 +1,51 @@
+---
+argument_specs:
+  main:
+    short_description: Install PowerShell modules with PSResourceGet on Windows.
+    options:
+      pwsh_modules:
+        type: list
+        elements: dict
+        default: []
+        description: Modules to install.
+        options:
+          name:
+            type: str
+            required: true
+            description: Module name.
+          version:
+            type: str
+            description: NuGet version or range; a bare version is exact.
+          repository:
+            type: str
+            description: Repository name; default pwsh_modules_repository.
+          prerelease:
+            type: bool
+            default: false
+            description: Allow prerelease versions.
+      pwsh_modules_scope:
+        type: str
+        default: AllUsers
+        choices: [AllUsers, CurrentUser]
+        description: Install-PSResource -Scope.
+      pwsh_modules_repository:
+        type: str
+        default: PSGallery
+        description: Default repository.
+      pwsh_modules_trust_repository:
+        type: bool
+        default: true
+        description: Pass -TrustRepository.
+      pwsh_modules_repositories:
+        type: list
+        elements: dict
+        default: []
+        description: Repositories to register first (name, uri, trusted, priority).
+      pwsh_modules_psresourceget_min_version:
+        type: str
+        default: "1.0.0"
+        description: Minimum Microsoft.PowerShell.PSResourceGet version.
+      pwsh_modules_executable:
+        type: str
+        default: ""
+        description: PowerShell executable (empty for the module default, Windows PowerShell 5.1).

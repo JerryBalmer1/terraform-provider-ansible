@@ -1,0 +1,1 @@
+{"uuid": "2c447195-bb8d-4c4b-abc7-9807e1c8b697", "counter": 1, "stdout": "", "start_line": 0, "end_line": 0, "runner_ident": "run1", "event": "playbook_on_start", "pid": 31, "created": "2026-11-05T02:44:15.802308+00:00", "event_data": {"playbook": "site.yml", "playbook_uuid": "2c447195-bb8d-4c4b-abc7-9807e1c8b697", "uuid": "2c447195-bb8d-4c4b-abc7-9807e1c8b697"}}

@@ -1,0 +1,30 @@
+# Build output
+/terraform-provider-ansible
+/terraform-provider-ansible.exe
+/dist/
+*.test
+*.exe
+
+# Terraform working files (examples, manual checks, experiments)
+.terraform/
+.terraform.lock.hcl
+*.tfstate
+*.tfstate.*
+*.tfplan
+tfplan
+crash.log
+*.tfvars
+
+# ansible-runner artifacts kept locally by runs
+/artifacts/
+
+# Editors
+.idea/
+.vscode/
+
+# Claude Code: per-user settings and agent worktrees
+.claude/settings.local.json
+.claude/worktrees/
+
+# Acceptance test logs
+acc-run-*.log

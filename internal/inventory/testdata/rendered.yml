@@ -1,0 +1,39 @@
+all:
+  children:
+    db:
+      hosts:
+        db-external: null
+        db01: null
+    legacy:
+      hosts:
+        old1: null
+        old2: null
+    prod:
+      children:
+        db: null
+        web: null
+      vars:
+        env: prod
+    web:
+      hosts:
+        web01: null
+        web02: null
+  hosts:
+    db-external: null
+    db01:
+      ansible_connection: ssh
+      ansible_host: "10.0.0.5"
+      ansible_port: 2222
+      flag: "yes"
+      "n": 3
+      f: 2.0
+    old1:
+      ansible_user: root
+    old2:
+      ansible_user: root
+    web01:
+      http_port: 8080
+    web02:
+      http_port: 8080
+  vars:
+    ntp: pool.ntp.org

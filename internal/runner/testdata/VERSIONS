@@ -1,0 +1,29 @@
+Golden capture environment (captured 2026-11-04, see capture/capture.sh)
+
+base image:      registry.access.redhat.com/ubi9/python-312@sha256:19e1e927138b40454858f297884c2c4e2f13f5ba95b3f55faea174d3cbb57067
+os:              Red Hat Enterprise Linux release 9.8 (Plow)
+python:          3.12.15
+ansible-core:    2.21.6
+ansible-runner:  2.4.3
+openssh:         OpenSSH_9.9p1, OpenSSL 3.5.8 25 Aug 2026
+container user:  1001 (gid 0), TZ=UTC
+worker argv:     ansible-runner worker --private-data-dir=/runner
+transmit argv:   python3 capture/sorted_walk.py transmit <pdd> -p site.yml -i fixed-ident --omit-env-files
+process argv:    ansible-runner process <dir> -i fixed-ident
+docker engine:   29.5.3 (Docker Desktop, Windows 11 host)
+
+pip freeze:
+ansible-core==2.21.6
+ansible-runner==2.4.3
+cffi==2.1.1
+cryptography==50.0.2
+Jinja2==3.1.6
+lockfile==0.12.2
+MarkupSafe==3.0.4
+packaging==26.3
+pexpect==4.9.0
+ptyprocess==0.7.0
+pycparser==3.12
+python-daemon==3.1.2
+PyYAML==6.0.3
+resolvelib==1.2.1

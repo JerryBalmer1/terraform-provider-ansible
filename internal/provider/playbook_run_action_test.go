@@ -1,0 +1,437 @@
+package provider
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/hashicorp/terraform-plugin-framework/action"
+	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
+	"github.com/hashicorp/terraform-plugin-testing/terraform"
+	"github.com/hashicorp/terraform-plugin-testing/tfversion"
+
+	"github.com/JerryBalmer1/terraform-provider-ansible/internal/exec"
+	"github.com/JerryBalmer1/terraform-provider-ansible/internal/ledger"
+	"github.com/JerryBalmer1/terraform-provider-ansible/internal/runner/datadir"
+	"github.com/JerryBalmer1/terraform-provider-ansible/internal/runner/stream"
+)
+
+const testImage = "registry.example/ee@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+// playbookRunConfig wraps an action config body in a terraform_data trigger.
+func playbookRunConfig(body string) string {
+	return fmt.Sprintf(`
+action "ansible_playbook_run" "test" {
+  config {
+%s
+  }
+}
+
+resource "terraform_data" "trigger" {
+  input = "x"
+  lifecycle {
+    action_trigger {
+      events  = [after_create]
+      actions = [action.ansible_playbook_run.test]
+    }
+  }
+}
+`, body)
+}
+
+func runTestCase(steps ...resource.TestStep) resource.TestCase {
+	return resource.TestCase{
+		ProtoV6ProviderFactories: protoV6Factories,
+		TerraformVersionChecks:   []tfversion.TerraformVersionCheck{tfversion.SkipBelow(tfversion.Version1_14_0)},
+		Steps:                    steps,
+	}
+}
+
+func useFakes(t *testing.T, tgt *fakeTarget) *fakeRecorder {
+	t.Helper()
+	rec := &fakeRecorder{}
+	tgt.rec = rec
+	withRunDeps(t, func(d *runDeps) {
+		d.encode = rec.encode
+		d.decode = fakeDecode
+		d.newTarget = func(c runTargetConfig) (exec.Target, error) {
+			rec.mu.Lock()
+			rec.target = c
+			rec.mu.Unlock()
+			return tgt, nil
+		}
+		d.localPlugin = func(context.Context, string) (bool, error) { return false, nil }
+	})
+	return rec
+}
+
+func TestPlaybookRunActionSuccess(t *testing.T) {
+	const secret = "s3cr3t-token-value"
+	tgt := &fakeTarget{output: scenario(false, secret)}
+	rec := useFakes(t, tgt)
+	content := writeProject(t)
+	artifacts := t.TempDir()
+
+	body := fmt.Sprintf(`
+    content       = %q
+    playbook      = "site.yml"
+    inventory     = "all:\n  hosts:\n    h1:\n    h2:\n"
+    run_id        = "web-1"
+    artifacts_dir = %q
+    target = {
+      container = {
+        image       = %q
+        engine_host = "tcp://127.0.0.1:2375"
+        network     = "lab"
+      }
+    }
+    extra_vars        = { app = "web", replicas = 3, nested = { a = [1, 2] } }
+    secret_extra_vars = { token = %q }
+    become_password   = "hunter2-become"
+    ssh_private_key   = "-----BEGIN OPENSSH PRIVATE KEY-----\nAAAAB3NzaC1yc2EAAAADAQABAAABAQC7\n-----END OPENSSH PRIVATE KEY-----"
+    vault_password    = "vault-pass-123"
+    vault_id          = "prod"
+    limit             = "web"
+    tags              = ["a", "b"]
+    skip_tags         = ["slow"]
+    start_at_task     = "say hi"
+    check_mode        = true
+    diff_mode         = true
+    forks             = 7
+    verbosity         = 2
+    host_key_checking = false
+    timeouts = { idle = "5m", job = "1h" }
+    host_secrets = { h1 = { ansible_password = "host-secret-pw" } }
+`, hclPath(content), hclPath(artifacts), testImage, secret)
+
+	resource.UnitTest(t, runTestCase(resource.TestStep{
+		Config: playbookRunConfig(body),
+		Check: func(_ *terraform.State) error {
+			return checkSuccessRun(rec, secret, filepath.Join(artifacts, "web-1"))
+		},
+	}))
+}
+
+func checkSuccessRun(rec *fakeRecorder, secret, dir string) error {
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	dd := rec.dd
+	var errs []error
+	check := func(ok bool, format string, args ...any) {
+		if !ok {
+			errs = append(errs, fmt.Errorf(format, args...))
+		}
+	}
+	check(rec.runs == 1, "runs = %d", rec.runs)
+	check(rec.target.Kind == runTargetContainer && rec.target.Network == "lab", "target %+v", rec.target)
+	check(rec.opts.Image == testImage && rec.opts.EngineHost == "tcp://127.0.0.1:2375", "opts %+v", rec.opts)
+	check(rec.opts.Env[exec.RunIDEnv] == "web-1", "worker env %v", rec.opts.Env)
+	check(rec.opts.IdleTimeout > 5*60e9 && rec.opts.JobTimeout > 3600e9, "timeouts %v %v", rec.opts.IdleTimeout, rec.opts.JobTimeout)
+	check(dd.Ident == "web-1" && dd.Playbook == "site.yml", "ident/playbook %q %q", dd.Ident, dd.Playbook)
+	check(string(dd.Inventory) == "all:\n  hosts:\n    h1:\n    h2:\n", "inventory %q", dd.Inventory)
+	check(dd.ExtraVars["app"] == "web" && dd.ExtraVars["replicas"] == int64(3), "extravars %v", dd.ExtraVars)
+	_, leaked := dd.ExtraVars["token"]
+	check(!leaked, "secret in extravars")
+	for k, v := range dd.EnvVars {
+		check(!strings.Contains(fmt.Sprint(v), secret) && !strings.Contains(fmt.Sprint(v), "hunter2"), "secret in envvars %s", k)
+	}
+	check(dd.EnvVars[exec.RunIDEnv] == "web-1" && dd.EnvVars["ANSIBLE_HOST_KEY_CHECKING"] == "false", "envvars %v", dd.EnvVars)
+	check(dd.Passwords[runBecomePrompt] == "hunter2-become", "passwords %v", len(dd.Passwords))
+	check(strings.HasSuffix(string(dd.SSHKey), "-----END OPENSSH PRIVATE KEY-----\n"), "ssh key not newline-terminated")
+	check(string(dd.VaultPassword) == "vault-pass-123" && dd.VaultID == "prod", "vault")
+	check(dd.Kwargs["tags"] == "a,b" && dd.Kwargs["skip_tags"] == "slow" && dd.Kwargs["limit"] == "web" &&
+		dd.Kwargs["forks"] == int64(7) && dd.Kwargs["verbosity"] == int64(2), "kwargs %v", dd.Kwargs)
+	for _, want := range []string{"--check", "--diff", "--start-at-task", "say hi", "--ask-become-pass", "-e", "@" + runSecretVarsFile} {
+		check(slices.Contains(dd.Cmdline, want), "cmdline %q missing %q", dd.Cmdline, want)
+	}
+	check(dd.Settings.SuppressEnvFiles && dd.Settings.IdleTimeout == 300 && dd.Settings.JobTimeout == 3600, "settings %+v", dd.Settings)
+	check(strings.Contains(rec.project[runSecretVarsFile], secret), "secret vars file missing from project: %v", keys(rec.project))
+	check(rec.project["site.yml"] != "", "site.yml missing from project")
+	check(strings.Contains(rec.project["host_vars/h1/zz-terraform-host-secrets.json"], "host-secret-pw"), "host_secrets file missing: %v", keys(rec.project))
+	for k, v := range dd.EnvVars {
+		check(!strings.Contains(fmt.Sprint(v), "host-secret-pw"), "host secret in envvars %s", k)
+	}
+
+	// Artifacts kept, secrets masked.
+	for _, name := range []string{"status", "rc", "stdout"} {
+		b, err := os.ReadFile(filepath.Join(dir, name))
+		check(err == nil, "artifact %s: %v", name, err)
+		check(!strings.Contains(string(b), secret), "secret left in artifact %s", name)
+	}
+	stdout, _ := os.ReadFile(filepath.Join(dir, "stdout"))
+	check(strings.Contains(string(stdout), runSecretMask), "stdout not masked: %q", stdout)
+	evs, err := ledger.ReadRawEvents(dir)
+	check(err == nil && len(evs) > 5, "events %d %v", len(evs), err)
+	for _, e := range evs {
+		check(!strings.Contains(string(e), secret), "secret left in job event")
+	}
+	l, x, err := ledger.ReadExtra(dir)
+	check(err == nil && l.Status == "successful" && x.Source == ledger.SourceArtifacts, "ledger %+v %v", l, err)
+	return errors.Join(errs...)
+}
+
+func keys(m map[string]string) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	slices.Sort(out)
+	return out
+}
+
+func TestPlaybookRunActionFailure(t *testing.T) {
+	useFakes(t, &fakeTarget{output: scenario(true, "nothing-secret"), code: 2})
+	content := writeProject(t)
+	body := fmt.Sprintf(`
+    content       = %q
+    playbook      = "site.yml"
+    run_id        = "fail-1"
+    artifacts_dir = %q
+    target = { container = { image = %q } }
+`, hclPath(content), hclPath(t.TempDir()), testImage)
+	resource.UnitTest(t, runTestCase(resource.TestStep{
+		Config:      playbookRunConfig(body),
+		ExpectError: regexp.MustCompile(`(?s)Playbook run failed.*Failed hosts: h2.*failed: \[h2\] TASK \[fail on h2\]: boom on h2`),
+	}))
+}
+
+func TestPlaybookRunActionValidation(t *testing.T) {
+	withRunDeps(t, func(d *runDeps) { d.goos = "windows" })
+	content := hclPath(writeProject(t))
+	cases := map[string]struct{ body, want string }{
+		"local on windows": {
+			body: fmt.Sprintf(`content = %q
+    playbook = "site.yml"
+    target = { local = {} }`, content),
+			want: `local target is not supported on Windows`,
+		},
+		"receptor": {
+			body: fmt.Sprintf(`content = %q
+    playbook = "site.yml"
+    target = { receptor = { endpoint = "tcp://r:1" } }`, content),
+			want: `receptor target is not implemented`,
+		},
+		"two targets": {
+			body: fmt.Sprintf(`content = %q
+    playbook = "site.yml"
+    target = { container = { image = %q }, local = {} }`, content, testImage),
+			want: `exactly one of target.container`,
+		},
+		"bad run_id": {
+			body: fmt.Sprintf(`content = %q
+    playbook = "site.yml"
+    run_id = "../x"
+    target = { container = { image = %q } }`, content, testImage),
+			want: `Invalid run_id`,
+		},
+		"escaping playbook": {
+			body: fmt.Sprintf(`content = %q
+    playbook = "../site.yml"
+    target = { container = { image = %q } }`, content, testImage),
+			want: `Invalid playbook path`,
+		},
+		"bad timeout": {
+			body: fmt.Sprintf(`content = %q
+    playbook = "site.yml"
+    timeouts = { idle = "soon" }
+    target = { container = { image = %q } }`, content, testImage),
+			want: `Invalid timeout`,
+		},
+		"extra_vars not an object": {
+			body: fmt.Sprintf(`content = %q
+    playbook = "site.yml"
+    extra_vars = ["a"]
+    target = { container = { image = %q } }`, content, testImage),
+			want: `extra_vars must be an object`,
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			resource.UnitTest(t, runTestCase(resource.TestStep{
+				Config:      playbookRunConfig(tc.body),
+				ExpectError: regexp.MustCompile(tc.want),
+			}))
+		})
+	}
+}
+
+func TestPlaybookRunActionOverlappingVars(t *testing.T) {
+	useFakes(t, &fakeTarget{output: scenario(false, "")})
+	body := fmt.Sprintf(`
+    content  = %q
+    playbook = "site.yml"
+    artifacts_dir = %q
+    extra_vars        = { token = "x" }
+    secret_extra_vars = { token = "y-secret" }
+    target = { container = { image = %q } }
+`, hclPath(writeProject(t)), hclPath(t.TempDir()), testImage)
+	resource.UnitTest(t, runTestCase(resource.TestStep{
+		Config:      playbookRunConfig(body),
+		ExpectError: regexp.MustCompile(`set in both extra_vars and secret_extra_vars: token`),
+	}))
+}
+
+// TestPlaybookRunActionRealCodec drives the real Lane B codec with a
+// captured ansible-runner 2.4.3 worker stream (testdata/worker-ok.stream).
+func TestPlaybookRunActionRealCodec(t *testing.T) {
+	if _, err := stream.Encode(context.Background(), datadir.DataDir{Ident: "probe", Playbook: "x.yml"}); err != nil && strings.Contains(err.Error(), "not implemented") {
+		t.Skip("stream codec not implemented yet (Lane B)")
+	}
+	out, err := os.ReadFile("testdata/worker-ok.stream")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tgt := &fakeTarget{output: out}
+	withRunDeps(t, func(d *runDeps) {
+		d.newTarget = func(runTargetConfig) (exec.Target, error) { return tgt, nil }
+	})
+	artifacts := t.TempDir()
+	body := fmt.Sprintf(`
+    content       = %q
+    playbook      = "site.yml"
+    run_id        = "real-1"
+    artifacts_dir = %q
+    target = { container = { image = %q } }
+`, hclPath(writeProject(t)), hclPath(artifacts), testImage)
+	resource.UnitTest(t, runTestCase(resource.TestStep{
+		Config: playbookRunConfig(body),
+		Check: func(_ *terraform.State) error {
+			l, x, err := ledger.ReadExtra(filepath.Join(artifacts, "real-1"))
+			if err != nil {
+				return err
+			}
+			if l.Status != "successful" || x.Source != ledger.SourcePlugin || l.RunID != "ok-run" {
+				return fmt.Errorf("ledger %+v %+v", l, x)
+			}
+			return nil
+		},
+	}))
+}
+
+// TestPlaybookRunExecuteProgress calls execute directly to see the progress
+// lines (resource.UnitTest does not expose them).
+func TestPlaybookRunExecuteProgress(t *testing.T) {
+	const secret = "progress-secret"
+	tgt := &fakeTarget{output: scenario(true, secret), code: 2}
+	rec := &fakeRecorder{}
+	tgt.rec = rec
+	a := &playbookRunAction{deps: runDependencies}
+	a.deps.encode = rec.encode
+	a.deps.decode = fakeDecode
+	a.deps.newTarget = func(runTargetConfig) (exec.Target, error) { return tgt, nil }
+
+	var progress []string
+	resp := &action.InvokeResponse{SendProgress: func(e action.InvokeProgressEvent) { progress = append(progress, e.Message) }}
+	p := &runPlan{
+		runID:  "p1",
+		dir:    filepath.Join(t.TempDir(), "p1"),
+		dd:     datadir.DataDir{Ident: "p1", Playbook: "site.yml", Project: os.DirFS(writeProject(t))},
+		target: runTargetConfig{Kind: runTargetContainer},
+		scrub:  newRunScrubber([]string{secret}),
+	}
+	a.execute(context.Background(), p, resp)
+
+	for _, want := range []string{"PLAY [all]", "TASK [say hi]", "ok: [h1]", "changed: [h2]", "skipping: [h1]", "failed: [h2]", "PLAY RECAP"} {
+		if !slices.Contains(progress, want) {
+			t.Errorf("progress missing %q: %q", want, progress)
+		}
+	}
+	for _, line := range progress {
+		if strings.Contains(line, secret) {
+			t.Errorf("secret in progress: %q", line)
+		}
+	}
+	if !resp.Diagnostics.HasError() {
+		t.Fatal("expected an error diagnostic")
+	}
+	d := resp.Diagnostics.Errors()[0]
+	if !strings.Contains(d.Detail(), "failed: [h2] TASK [fail on h2]: boom on h2") || strings.Contains(d.Detail(), secret) {
+		t.Fatalf("detail: %s", d.Detail())
+	}
+	// No ledger plugin in the fake run: a warning, not an error.
+	var warned bool
+	for _, w := range resp.Diagnostics.Warnings() {
+		warned = warned || w.Summary() == "Run ledger unavailable"
+	}
+	if !warned {
+		t.Fatal("missing ledger warning")
+	}
+}
+
+func TestPlaybookRunExecuteTargetErrors(t *testing.T) {
+	cases := map[string]struct {
+		err  error
+		want string
+	}{
+		"timeout": {&exec.TimeoutError{Kind: exec.TimeoutIdle, After: 1}, "Playbook run timed out"},
+		"broken":  {errors.New("engine exploded"), "Cannot read the worker output stream"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			// The target fails before producing any output.
+			tgt := &fakeTarget{output: nil, code: -1, err: tc.err}
+			a := &playbookRunAction{deps: runDependencies}
+			rec := &fakeRecorder{}
+			a.deps.encode = rec.encode
+			a.deps.decode = fakeDecode
+			a.deps.newTarget = func(runTargetConfig) (exec.Target, error) { return tgt, nil }
+			resp := &action.InvokeResponse{}
+			a.execute(context.Background(), &runPlan{
+				runID: "e1", dir: filepath.Join(t.TempDir(), "e1"),
+				dd:     datadir.DataDir{Project: os.DirFS(writeProject(t))},
+				target: runTargetConfig{Kind: runTargetContainer}, scrub: newRunScrubber(nil),
+			}, resp)
+			if !resp.Diagnostics.HasError() || resp.Diagnostics.Errors()[0].Summary() != tc.want {
+				t.Fatalf("diags: %v", resp.Diagnostics)
+			}
+		})
+	}
+}
+
+func TestRunScrubberAndOverlay(t *testing.T) {
+	s := newRunScrubber([]string{"abc", `pa"ss\word`, "-----BEGIN KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n-----END KEY-----"})
+	got := s.String(`x pa"ss\word y {"m":"pa\"ss\\word"} MIIEvQIBADANBgkqhkiG9w0BAQEFAASC abc`)
+	if strings.Contains(got, "pa") || strings.Contains(got, "MIIEv") || !strings.Contains(got, "abc") {
+		t.Fatalf("scrubbed: %q", got)
+	}
+	fsys := newRunOverlayFS(os.DirFS(writeProject(t)), map[string][]byte{".secret.json": []byte(`{}`)})
+	f, err := fsys.Open(".secret.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(f)
+	_ = f.Close()
+	if string(b) != "{}" {
+		t.Fatal(string(b))
+	}
+	// Nested extra files merge into existing and missing directories.
+	base := writeProject(t)
+	if err := os.MkdirAll(filepath.Join(base, "host_vars"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(base, "host_vars", "web.yml"), []byte("a: 1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	nested := newRunOverlayFS(os.DirFS(base), map[string][]byte{runHostVarsPath("site.yml", "web"): []byte("{}")})
+	var walked []string
+	if err := fs.WalkDir(nested, ".", func(p string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			walked = append(walked, p)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"host_vars/web/zz-terraform-host-secrets.json", "host_vars/web.yml", "site.yml"}
+	if !slices.Equal(walked, want) {
+		t.Fatalf("walked %q, want %q", walked, want)
+	}
+}

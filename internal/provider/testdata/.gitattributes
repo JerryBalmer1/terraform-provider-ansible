@@ -1,0 +1,2 @@
+# Captured runner worker streams are byte-exact goldens.
+*.stream -text

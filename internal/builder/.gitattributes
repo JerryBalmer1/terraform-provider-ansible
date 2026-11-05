@@ -1,0 +1,6 @@
+# The embedded _build scripts and the golden ansible-builder output must keep
+# their exact bytes (LF line endings) on every checkout. core.autocrlf=true on
+# Windows would otherwise rewrite them, which breaks both the image build and
+# the golden comparison.
+* -text
+*.go text eol=lf

@@ -1,0 +1,24 @@
+---
+version: 3
+images:
+  base_image:
+    name: registry.access.redhat.com/ubi9/ubi-minimal:9.6
+dependencies:
+  ansible_core:
+    package_pip: ansible-core==2.18.6
+  ansible_runner:
+    package_pip: ansible-runner==2.4.1
+  galaxy: |
+    collections:
+      - ansible.utils
+options:
+  package_manager_path: /usr/bin/microdnf
+  skip_ansible_check: true
+  skip_pip_install: true
+  relax_passwd_permissions: false
+  workdir: null
+  user: "1001"
+  container_init:
+    cmd: '["sleep", "infinity"]'
+  tags:
+    - example/ee:1

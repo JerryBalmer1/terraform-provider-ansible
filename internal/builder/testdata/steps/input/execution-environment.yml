@@ -1,0 +1,43 @@
+---
+version: 3
+images:
+  base_image:
+    name: quay.io/centos/centos:stream9
+dependencies:
+  ansible_core:
+    package_pip: ansible-core==2.18.6
+  ansible_runner:
+    package_pip: ansible-runner==2.4.1
+  galaxy: requirements.yml
+  python: requirements.txt
+  system: |
+    libxml2-devel [platform:rpm]
+additional_build_files:
+  - src: files/conf/*.cfg
+    dest: configs
+  - src: files/tree
+    dest: tree
+  - src: files/conf/ansible.cfg
+    dest: .
+additional_build_steps:
+  prepend_base:
+    - RUN echo prepend_base
+  append_base: |
+    RUN echo append_base 1
+    RUN echo append_base 2
+  prepend_galaxy:
+    - COPY _build/configs/ansible.cfg /etc/ansible/ansible.cfg
+  append_galaxy: RUN echo append_galaxy
+  prepend_builder:
+    - ENV FOO=bar
+  append_builder:
+    - RUN echo append_builder
+  prepend_final: |
+
+    RUN echo prepend_final
+
+  append_final:
+    - COPY _build/tree/ /opt/tree/
+    - >-
+      RUN echo folded
+      line && true

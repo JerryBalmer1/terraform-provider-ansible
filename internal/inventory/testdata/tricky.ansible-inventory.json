@@ -1,0 +1,125 @@
+{
+    "_meta": {
+        "hostvars": {
+            "db-a": {
+                "cmt": 1,
+                "env": "prod",
+                "lst": [
+                    1,
+                    2
+                ],
+                "ntp": "pool.ntp.org",
+                "quoted": "hello world",
+                "replicas": 3,
+                "z": 1
+            },
+            "db-b": {
+                "cmt": 1,
+                "env": "prod",
+                "lst": [
+                    1,
+                    2
+                ],
+                "ntp": "pool.ntp.org",
+                "quoted": "hello world",
+                "replicas": 3,
+                "z": 1
+            },
+            "dbx": {
+                "cmt": 1,
+                "env": "prod",
+                "lst": [
+                    1,
+                    2
+                ],
+                "ntp": "pool.ntp.org",
+                "quoted": "hello world",
+                "replicas": 3
+            },
+            "lonely": {
+                "ansible_host": "192.0.2.9",
+                "f": 1.5,
+                "l": [
+                    "x",
+                    1
+                ],
+                "n": 5,
+                "ntp": "pool.ntp.org",
+                "o": "010",
+                "s": "a b",
+                "t": true
+            },
+            "web01": {
+                "ansible_user": "deploy",
+                "cmt": 1,
+                "env": "prod",
+                "http_port": 8080,
+                "lst": [
+                    1,
+                    2
+                ],
+                "ntp": "pool.ntp.org",
+                "quoted": "hello world",
+                "replicas": 3
+            },
+            "web02": {
+                "ansible_user": "deploy",
+                "cmt": 1,
+                "env": "prod",
+                "http_port": 8080,
+                "lst": [
+                    1,
+                    2
+                ],
+                "ntp": "pool.ntp.org",
+                "quoted": "hello world",
+                "replicas": 3
+            },
+            "web03": {
+                "ansible_port": 2222,
+                "cmt": 1,
+                "env": "prod",
+                "lst": [
+                    1,
+                    2
+                ],
+                "ntp": "pool.ntp.org",
+                "quoted": "hello world",
+                "replicas": 3,
+                "x": "y"
+            }
+        },
+        "profile": "inventory_legacy"
+    },
+    "all": {
+        "children": [
+            "ungrouped",
+            "prod"
+        ]
+    },
+    "db": {
+        "hosts": [
+            "dbx"
+        ]
+    },
+    "prod": {
+        "children": [
+            "web",
+            "db"
+        ]
+    },
+    "ungrouped": {
+        "hosts": [
+            "lonely"
+        ]
+    },
+    "web": {
+        "hosts": [
+            "web01",
+            "web02",
+            "web03",
+            "db-a",
+            "db-b"
+        ]
+    }
+}

@@ -1,0 +1,23 @@
+---
+galaxy_info:
+  role_name: pwsh_modules
+  author: terraform-provider-ansible
+  description: >-
+    Install PowerShell modules on Windows targets with PSResourceGet
+    (Install-PSResource) through ansible.windows.win_powershell. Idempotent:
+    reports changed only when a module was installed.
+  license: See the LICENSE file of terraform-provider-ansible
+  min_ansible_version: "2.16"
+  platforms:
+    - name: Windows
+      versions:
+        - all
+  galaxy_tags:
+    - windows
+    - powershell
+    - psresourceget
+
+collections:
+  - ansible.windows
+
+dependencies: []

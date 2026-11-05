@@ -1,0 +1,53 @@
+---
+- name: golden basic
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: say hello
+      ansible.builtin.debug:
+        msg: "hello from {{ inventory_hostname }}"
+
+    - name: set a fact
+      ansible.builtin.set_fact:
+        tpa_fact: 42
+
+    - name: set stats
+      ansible.builtin.set_stats:
+        data:
+          tpa_result: "{{ tpa_fact }}"
+          tpa_list: [1, 2]
+
+    - name: changed command
+      ansible.builtin.command: echo changed
+
+    - name: ignored failure
+      ansible.builtin.command: /bin/false
+      ignore_errors: true
+
+    - name: skipped task
+      ansible.builtin.debug:
+        msg: never
+      when: false
+
+    - name: loop items
+      ansible.builtin.debug:
+        msg: "item {{ item }}"
+      loop: [a, b]
+
+    - name: notify a handler
+      ansible.builtin.command: "true"
+      changed_when: true
+      notify: tpa handler
+
+  handlers:
+    - name: tpa handler
+      ansible.builtin.debug:
+        msg: handled
+
+- name: no hosts play
+  hosts: nomatch
+  gather_facts: false
+  tasks:
+    - name: never runs
+      ansible.builtin.debug:
+        msg: nope

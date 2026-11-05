@@ -1,0 +1,2 @@
+pypsrp[kerberos,credssp]==0.8.1
+pywinrm>=0.4.3

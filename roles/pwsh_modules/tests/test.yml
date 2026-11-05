@@ -1,0 +1,47 @@
+---
+# Manual test against a real Windows host (none is available in CI):
+#   ansible-galaxy collection install ansible.windows
+#   ANSIBLE_ROLES_PATH=../.. ansible-playbook -i inventory.example.yml test.yml
+# The second play run must report changed=0 for the role's install task.
+- name: Install PowerShell modules with the pwsh_modules role
+  hosts: windows
+  gather_facts: false
+  vars:
+    pwsh_modules:
+      - name: Pester
+        version: "[5.0.0,6.0.0)"
+      - name: PSScriptAnalyzer
+  roles:
+    - role: pwsh_modules
+
+- name: Verify, and check idempotence
+  hosts: windows
+  gather_facts: false
+  tasks:
+    - name: Run the role again
+      ansible.builtin.include_role:
+        name: pwsh_modules
+      vars:
+        pwsh_modules:
+          - name: Pester
+            version: "[5.0.0,6.0.0)"
+          - name: PSScriptAnalyzer
+
+    - name: The second run installed nothing
+      ansible.builtin.assert:
+        that:
+          - not pwsh_modules_result.changed
+          - pwsh_modules_result.result.installed | length == 0
+
+    - name: Modules are installed
+      ansible.windows.win_powershell:
+        script: |
+          $Ansible.Changed = $false
+          Get-InstalledPSResource -Name Pester, PSScriptAnalyzer -Scope AllUsers |
+            ForEach-Object { @{ name = $_.Name; version = [string]$_.Version } }
+      register: installed
+
+    - name: Both modules are present
+      ansible.builtin.assert:
+        that:
+          - installed.output | map(attribute='name') | unique | sort == ['PSScriptAnalyzer', 'Pester']

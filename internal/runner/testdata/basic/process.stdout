@@ -1,0 +1,85 @@
+
+
+PLAY [golden basic] ************************************************************
+
+TASK [say hello] ***************************************************************
+
+
+ok: [localhost] => {
+    "msg": "hello from localhost"
+}
+ok: [unreachable] => {
+    "msg": "hello from unreachable"
+}
+
+TASK [set a fact] **************************************************************
+
+
+ok: [localhost]
+ok: [unreachable]
+
+TASK [set stats] ***************************************************************
+
+
+ok: [localhost]
+ok: [unreachable]
+
+TASK [changed command] *********************************************************
+
+
+[ERROR]: Task failed: Failed to connect to the host via ssh: ssh: connect to host 127.0.0.1 port 1: Connection refused
+Origin: /runner/project/site.yml:20:7
+
+18           tpa_list: [1, 2]
+19
+20     - name: changed command
+         ^ column 7
+
+fatal: [unreachable]: UNREACHABLE! => {"changed": false, "msg": "Task failed: Failed to connect to the host via ssh: ssh: connect to host 127.0.0.1 port 1: Connection refused", "unreachable": true}
+changed: [localhost]
+
+TASK [ignored failure] *********************************************************
+
+[ERROR]: Task failed: Module failed: The command exited with a non-zero return code.
+Origin: /runner/project/site.yml:23:7
+
+21       ansible.builtin.command: echo changed
+22
+23     - name: ignored failure
+         ^ column 7
+
+fatal: [localhost]: FAILED! => {"changed": true, "cmd": ["/bin/false"], "delta": "0:00:00.008106", "end": "2026-11-05 02:35:22.648535", "msg": "The command exited with a non-zero return code.", "rc": 1, "start": "2026-11-05 02:35:22.640429", "stderr": "", "stderr_lines": [], "stdout": "", "stdout_lines": []}
+...ignoring
+
+TASK [skipped task] ************************************************************
+
+skipping: [localhost]
+
+TASK [loop items] **************************************************************
+
+ok: [localhost] => (item=a) => {
+    "msg": "item a"
+}
+ok: [localhost] => (item=b) => {
+    "msg": "item b"
+}
+
+
+TASK [notify a handler] ********************************************************
+
+changed: [localhost]
+
+
+RUNNING HANDLER [tpa handler] **************************************************
+
+ok: [localhost] => {
+    "msg": "handled"
+}
+[WARNING]: Could not match supplied host pattern, ignoring: nomatch
+
+PLAY [no hosts play] ***********************************************************
+skipping: no hosts matched
+
+PLAY RECAP *********************************************************************
+localhost                  : ok=8    changed=3    unreachable=0    failed=0    skipped=1    rescued=0    ignored=1   
+unreachable                : ok=3    changed=0    unreachable=1    failed=0    skipped=0    rescued=0    ignored=0   

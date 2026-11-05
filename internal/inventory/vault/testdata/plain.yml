@@ -1,0 +1,5 @@
+db_password: s3cr3t
+users:
+  - alice
+  - bob
+port: 5432

@@ -1,0 +1,2 @@
+krb5-workstation [platform:rpm]
+gcc [platform:rpm compile]

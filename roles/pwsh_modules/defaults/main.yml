@@ -1,0 +1,28 @@
+---
+# Modules to install. Each item: name (required), version (NuGet version or
+# range; a bare version means exactly that version), repository, prerelease.
+# Same shape as data.ansible_requirements.<name>.powershell_modules_json, so
+# `pwsh_modules: "{{ modules_json | from_json }}"` works.
+pwsh_modules: []
+
+# Install-PSResource -Scope: AllUsers or CurrentUser.
+pwsh_modules_scope: AllUsers
+
+# Repository for modules that do not name one.
+pwsh_modules_repository: PSGallery
+
+# Pass -TrustRepository to Install-PSResource (skips the untrusted-repository
+# prompt, which cannot be answered non-interactively).
+pwsh_modules_trust_repository: true
+
+# Extra repositories to register first. Each item: name, uri, trusted (bool,
+# default false), priority (int, optional).
+pwsh_modules_repositories: []
+
+# Minimum Microsoft.PowerShell.PSResourceGet version; installed from
+# PSGallery with PowerShellGet when missing or older.
+pwsh_modules_psresourceget_min_version: "1.0.0"
+
+# PowerShell executable for the tasks. Empty: the module's default (Windows
+# PowerShell 5.1). Set to pwsh.exe to manage PowerShell 7 module paths.
+pwsh_modules_executable: ""

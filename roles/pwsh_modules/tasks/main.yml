@@ -1,0 +1,123 @@
+---
+- name: Validate pwsh_modules
+  ansible.builtin.assert:
+    that:
+      - pwsh_modules is sequence
+      - pwsh_modules | rejectattr('name', 'defined') | list | length == 0
+      - pwsh_modules_scope in ['AllUsers', 'CurrentUser']
+    fail_msg: >-
+      pwsh_modules must be a list of {name, version, repository, prerelease}
+      and pwsh_modules_scope AllUsers or CurrentUser.
+    quiet: true
+
+- name: Ensure Microsoft.PowerShell.PSResourceGet is available
+  ansible.windows.win_powershell:
+    executable: "{{ pwsh_modules_executable | default(omit, true) }}"
+    error_action: stop
+    parameters:
+      MinimumVersion: "{{ pwsh_modules_psresourceget_min_version }}"
+    script: |
+      [CmdletBinding(SupportsShouldProcess)]
+      param([Parameter(Mandatory)][string]$MinimumVersion)
+      $ErrorActionPreference = 'Stop'
+      $have = Get-Module -ListAvailable -Name Microsoft.PowerShell.PSResourceGet |
+        Where-Object { $_.Version -ge [version]$MinimumVersion }
+      if ($have) {
+        $Ansible.Changed = $false
+        $Ansible.Result = @{ version = [string]($have | Sort-Object Version -Descending | Select-Object -First 1).Version }
+        return
+      }
+      $Ansible.Changed = $true
+      if ($Ansible.CheckMode) { return }
+      [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+      if ($PSVersionTable.PSEdition -eq 'Desktop') {
+        # Windows PowerShell 5.1 needs the NuGet provider for Install-Module.
+        $nuget = Get-PackageProvider -ListAvailable -Name NuGet -ErrorAction SilentlyContinue |
+          Where-Object { $_.Version -ge [version]'2.8.5.201' }
+        if (-not $nuget) {
+          Install-PackageProvider -Name NuGet -MinimumVersion 2.8.5.201 -Scope AllUsers -Force | Out-Null
+        }
+      }
+      Install-Module -Name Microsoft.PowerShell.PSResourceGet -MinimumVersion $MinimumVersion `
+        -Repository PSGallery -Scope AllUsers -Force -AllowClobber
+      $Ansible.Result = @{ version = [string](Get-Module -ListAvailable -Name Microsoft.PowerShell.PSResourceGet |
+        Sort-Object Version -Descending | Select-Object -First 1).Version }
+
+- name: Register PowerShell repositories
+  ansible.windows.win_powershell:
+    executable: "{{ pwsh_modules_executable | default(omit, true) }}"
+    error_action: stop
+    parameters:
+      RepositoriesJson: "{{ pwsh_modules_repositories | to_json }}"
+    script: |
+      [CmdletBinding(SupportsShouldProcess)]
+      param([Parameter(Mandatory)][string]$RepositoriesJson)
+      $ErrorActionPreference = 'Stop'
+      Import-Module Microsoft.PowerShell.PSResourceGet
+      $changed = @()
+      foreach ($r in @($RepositoriesJson | ConvertFrom-Json)) {
+        if ($null -eq $r) { continue }
+        $trusted = [bool]$r.trusted
+        $existing = Get-PSResourceRepository -Name $r.name -ErrorAction SilentlyContinue
+        if ($existing -and [string]$existing.Uri -eq [string]([uri]$r.uri) -and $existing.Trusted -eq $trusted -and
+            (-not $r.priority -or $existing.Priority -eq [int]$r.priority)) {
+          continue
+        }
+        $changed += $r.name
+        if ($Ansible.CheckMode) { continue }
+        $p = @{ Name = $r.name; Uri = $r.uri; Trusted = $trusted }
+        if ($r.priority) { $p.Priority = [int]$r.priority }
+        if ($existing) { Set-PSResourceRepository @p } else { Register-PSResourceRepository @p }
+      }
+      $Ansible.Changed = $changed.Count -gt 0
+      $Ansible.Result = @{ changed_repositories = $changed }
+  when: pwsh_modules_repositories | length > 0
+
+- name: Install PowerShell modules with Install-PSResource
+  ansible.windows.win_powershell:
+    executable: "{{ pwsh_modules_executable | default(omit, true) }}"
+    error_action: stop
+    parameters:
+      ModulesJson: "{{ pwsh_modules | to_json }}"
+      Scope: "{{ pwsh_modules_scope }}"
+      DefaultRepository: "{{ pwsh_modules_repository }}"
+      TrustRepository: "{{ pwsh_modules_trust_repository | bool }}"
+    script: |
+      [CmdletBinding(SupportsShouldProcess)]
+      param(
+        [Parameter(Mandatory)][string]$ModulesJson,
+        [Parameter(Mandatory)][string]$Scope,
+        [Parameter(Mandatory)][string]$DefaultRepository,
+        [bool]$TrustRepository
+      )
+      $ErrorActionPreference = 'Stop'
+      Import-Module Microsoft.PowerShell.PSResourceGet
+      $installed = @()
+      $present = @()
+      foreach ($m in @($ModulesJson | ConvertFrom-Json)) {
+        if ($null -eq $m) { continue }
+        # Already satisfied? (Get-InstalledPSResource understands NuGet ranges.)
+        $query = @{ Name = $m.name; Scope = $Scope; ErrorAction = 'SilentlyContinue' }
+        if ($m.version) { $query.Version = $m.version }
+        $have = Get-InstalledPSResource @query | Select-Object -First 1
+        if ($have) {
+          $present += @{ name = $m.name; version = [string]$have.Version }
+          continue
+        }
+        $repo = if ($m.repository) { $m.repository } else { $DefaultRepository }
+        if (-not $Ansible.CheckMode) {
+          $p = @{
+            Name = $m.name; Scope = $Scope; Repository = $repo
+            AcceptLicense = $true; Quiet = $true; TrustRepository = $TrustRepository
+          }
+          if ($m.version) { $p.Version = $m.version }
+          if ($m.prerelease) { $p.Prerelease = $true }
+          Install-PSResource @p
+        }
+        $installed += @{ name = $m.name; version = [string]$m.version; repository = $repo }
+      }
+      # Report a change only when something was (or, in check mode, would be) installed.
+      $Ansible.Changed = $installed.Count -gt 0
+      $Ansible.Result = @{ installed = $installed; present = $present }
+  register: pwsh_modules_result
+  when: pwsh_modules | length > 0

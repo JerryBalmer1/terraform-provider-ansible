@@ -1,0 +1,72 @@
+{
+    "_meta": {
+        "hostvars": {
+            "db-external": {
+                "env": "prod",
+                "ntp": "pool.ntp.org"
+            },
+            "db01": {
+                "ansible_connection": "ssh",
+                "ansible_host": "10.0.0.5",
+                "ansible_port": 2222,
+                "env": "prod",
+                "f": 2.0,
+                "flag": "yes",
+                "n": 3,
+                "ntp": "pool.ntp.org"
+            },
+            "old1": {
+                "ansible_user": "root",
+                "ntp": "pool.ntp.org"
+            },
+            "old2": {
+                "ansible_user": "root",
+                "ntp": "pool.ntp.org"
+            },
+            "web01": {
+                "env": "prod",
+                "http_port": 8080,
+                "ntp": "pool.ntp.org"
+            },
+            "web02": {
+                "env": "prod",
+                "http_port": 8080,
+                "ntp": "pool.ntp.org"
+            }
+        },
+        "profile": "inventory_legacy"
+    },
+    "all": {
+        "children": [
+            "ungrouped",
+            "db",
+            "legacy",
+            "prod",
+            "web"
+        ]
+    },
+    "db": {
+        "hosts": [
+            "db-external",
+            "db01"
+        ]
+    },
+    "legacy": {
+        "hosts": [
+            "old1",
+            "old2"
+        ]
+    },
+    "prod": {
+        "children": [
+            "db",
+            "web"
+        ]
+    },
+    "web": {
+        "hosts": [
+            "web01",
+            "web02"
+        ]
+    }
+}

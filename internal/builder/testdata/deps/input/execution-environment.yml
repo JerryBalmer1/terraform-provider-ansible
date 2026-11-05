@@ -1,0 +1,40 @@
+---
+version: 3
+images:
+  base_image:
+    name: registry.access.redhat.com/ubi9/ubi:9.6
+build_arg_defaults:
+  ANSIBLE_GALAXY_CLI_COLLECTION_OPTS: "--pre"
+  ANSIBLE_GALAXY_CLI_ROLE_OPTS: "-v"
+  PKGMGR_PRESERVE_CACHE: "always"
+dependencies:
+  ansible_core:
+    package_pip: ansible-core>=2.18,<2.19
+  ansible_runner:
+    package_pip: ansible-runner==2.4.1
+  python_interpreter:
+    package_system: python3.12
+    python_path: /usr/bin/python3.12
+  galaxy: |
+    ---
+    collections:
+      - name: ansible.windows
+        version: "==3.2.0"
+      - name: community.general
+        version: ">=10.0.0,<11.0.0"
+    roles:
+      - src: geerlingguy.java
+        version: "2.4.0"
+  python:
+    - pypsrp[kerberos,credssp]==0.8.1
+    - pywinrm>=0.4.3
+  system:
+    - krb5-workstation [platform:rpm]
+    - gcc [platform:rpm compile]
+  exclude:
+    python:
+      - docker
+    system:
+      - openshift-clients
+    all_from_collections:
+      - community.docker

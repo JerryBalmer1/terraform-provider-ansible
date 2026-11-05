@@ -1,0 +1,12 @@
+---
+# Example inventory for tests/test.yml. Replace the host and supply the
+# password at run time (for example -e ansible_password=...); never commit it.
+windows:
+  hosts:
+    win2022:
+      ansible_host: 192.0.2.10
+  vars:
+    ansible_connection: psrp
+    ansible_user: Administrator
+    ansible_psrp_protocol: https
+    ansible_psrp_cert_validation: ignore

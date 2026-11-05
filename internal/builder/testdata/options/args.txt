@@ -1,0 +1,8 @@
+--galaxy-keyring
+keyring.gpg
+--galaxy-required-valid-signature-count
+2
+--galaxy-ignore-signature-status-codes
+NO_PUBKEY
+--galaxy-ignore-signature-status-codes
+EXPKEYSIG
