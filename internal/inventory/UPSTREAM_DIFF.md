@@ -20,8 +20,7 @@ so migrating is a provider swap. Legend: **same** / **renamed** / **added** /
 | `variables` | dynamic, must be object/map | dynamic, must be object/map | same | |
 | `inventory` | — | optional string | added | Namespace for identity only. |
 | `connection_options` | — | optional object | added | `type` (psrp/ssh/winrm/docker/local), `windows`, `host`, `port`, `user`, `auth` (psrp), `cert_validation`, `protocol` (psrp/winrm), `transport` (winrm), `common_args`, `shell_type` (ssh), `container` (docker), `become`, `become_method`, `become_user`. Rendered to `ansible_*` vars by `ansible_inventory`. Named `connection_options` because `connection` is a reserved root name in Terraform. Not visible to `cloud.terraform` (it reads `variables` only). |
-| `password_wo`, `private_key_wo`, `become_password_wo` | — | write-only, sensitive | added | Never in plan/state/rendered. See "How host secrets reach runs". |
-| `*_wo_version` (x3) | — | optional string | added | Rotation trigger; requires its `*_wo`. |
+| secrets | — | none | — | Hosts take no secrets. Write-only `password_wo` / `private_key_wo` / `become_password_wo` were built and then removed: Terraform keeps write-only values only during the host's own apply, so they could never reach a run, and a run would fail to authenticate with no hint why. Run-time secrets go on `ansible_playbook_run`: `host_secrets` (per host), `connection_password`, `become_password`, `ssh_private_key`. |
 | identity | — | `{inventory (optional), name (required)}` | added | Import by `name` or `inventory/name`. |
 | state upgrade | v0 to v1 (map to dynamic) | v0 to v1 (map to dynamic) | same | Tested with raw upstream v0 and v1 state JSON. |
 

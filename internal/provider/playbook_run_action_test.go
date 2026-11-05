@@ -96,7 +96,7 @@ func TestPlaybookRunActionSuccess(t *testing.T) {
     extra_vars        = { app = "web", replicas = 3, nested = { a = [1, 2] } }
     secret_extra_vars = { token = %q }
     become_password   = "hunter2-become"
-    ssh_private_key   = "-----BEGIN OPENSSH PRIVATE KEY-----\nAAAAB3NzaC1yc2EAAAADAQABAAABAQC7\n-----END OPENSSH PRIVATE KEY-----"
+    ssh_private_key   = "FAKE-ssh-private-key-for-tests\nline-2-without-trailing-newline"
     vault_password    = "vault-pass-123"
     vault_id          = "prod"
     limit             = "web"
@@ -145,7 +145,7 @@ func checkSuccessRun(rec *fakeRecorder, secret, dir string) error {
 	}
 	check(dd.EnvVars[exec.RunIDEnv] == "web-1" && dd.EnvVars["ANSIBLE_HOST_KEY_CHECKING"] == "false", "envvars %v", dd.EnvVars)
 	check(dd.Passwords[runBecomePrompt] == "hunter2-become", "passwords %v", len(dd.Passwords))
-	check(strings.HasSuffix(string(dd.SSHKey), "-----END OPENSSH PRIVATE KEY-----\n"), "ssh key not newline-terminated")
+	check(strings.HasSuffix(string(dd.SSHKey), "line-2-without-trailing-newline\n"), "ssh key not newline-terminated")
 	check(string(dd.VaultPassword) == "vault-pass-123" && dd.VaultID == "prod", "vault")
 	check(dd.Kwargs["tags"] == "a,b" && dd.Kwargs["skip_tags"] == "slow" && dd.Kwargs["limit"] == "web" &&
 		dd.Kwargs["forks"] == int64(7) && dd.Kwargs["verbosity"] == int64(2), "kwargs %v", dd.Kwargs)
@@ -210,20 +210,29 @@ func TestPlaybookRunActionValidation(t *testing.T) {
 		"local on windows": {
 			body: fmt.Sprintf(`content = %q
     playbook = "site.yml"
+    run_id = "t"
     target = { local = {} }`, content),
 			want: `local target is not supported on Windows`,
 		},
 		"receptor": {
 			body: fmt.Sprintf(`content = %q
     playbook = "site.yml"
+    run_id = "t"
     target = { receptor = { endpoint = "tcp://r:1" } }`, content),
 			want: `receptor target is not implemented`,
 		},
 		"two targets": {
 			body: fmt.Sprintf(`content = %q
     playbook = "site.yml"
+    run_id = "t"
     target = { container = { image = %q }, local = {} }`, content, testImage),
 			want: `exactly one of target.container`,
+		},
+		"missing run_id": {
+			body: fmt.Sprintf(`content = %q
+    playbook = "site.yml"
+    target = { container = { image = %q } }`, content, testImage),
+			want: `The argument "run_id" is required`,
 		},
 		"bad run_id": {
 			body: fmt.Sprintf(`content = %q
@@ -235,12 +244,14 @@ func TestPlaybookRunActionValidation(t *testing.T) {
 		"escaping playbook": {
 			body: fmt.Sprintf(`content = %q
     playbook = "../site.yml"
+    run_id = "t"
     target = { container = { image = %q } }`, content, testImage),
 			want: `Invalid playbook path`,
 		},
 		"bad timeout": {
 			body: fmt.Sprintf(`content = %q
     playbook = "site.yml"
+    run_id = "t"
     timeouts = { idle = "soon" }
     target = { container = { image = %q } }`, content, testImage),
 			want: `Invalid timeout`,
@@ -248,6 +259,7 @@ func TestPlaybookRunActionValidation(t *testing.T) {
 		"extra_vars not an object": {
 			body: fmt.Sprintf(`content = %q
     playbook = "site.yml"
+    run_id = "t"
     extra_vars = ["a"]
     target = { container = { image = %q } }`, content, testImage),
 			want: `extra_vars must be an object`,
@@ -268,6 +280,7 @@ func TestPlaybookRunActionOverlappingVars(t *testing.T) {
 	body := fmt.Sprintf(`
     content  = %q
     playbook = "site.yml"
+    run_id   = "overlap"
     artifacts_dir = %q
     extra_vars        = { token = "x" }
     secret_extra_vars = { token = "y-secret" }

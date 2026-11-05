@@ -11,12 +11,29 @@ ephemeral "ansible_ssh_identity" "deploy" {
   private_key_file = "${path.module}/deploy_ed25519"
 }
 
+variable "env" {
+  type    = string
+  default = "lab"
+}
+
+# run_id is required and must be computable again on the next plan, where
+# data "ansible_run" reads the run. random_id keeps its value in state and
+# gets a new one whenever the keeper changes, so every trigger is a new,
+# addressable run and older runs stay on disk. (timestamp() would change on
+# every plan, so nothing could ever read the run back.)
+resource "random_id" "site_run" {
+  byte_length = 4
+  keepers = {
+    web = docker_container.web.id
+  }
+}
+
 action "ansible_playbook_run" "site" {
   config {
     content   = ansible_content.site.path
     playbook  = "site.yml"
     inventory = ansible_inventory.lab.rendered
-    run_id    = "site"
+    run_id    = "${var.env}-site-${random_id.site_run.hex}"
 
     target = {
       container = {

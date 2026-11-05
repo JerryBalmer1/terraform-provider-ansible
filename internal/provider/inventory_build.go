@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"maps"
 	"os"
-	"sort"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
@@ -32,9 +31,6 @@ type managedInventoryInput struct {
 // buildResult is the outcome of building an inventory.
 type buildResult struct {
 	Inventory *inventory.Inventory
-	// SecretHosts lists hosts whose *_wo_version is set: they declare a
-	// write-only secret that cannot be rendered.
-	SecretHosts []string
 }
 
 // buildManagedInventory merges, in order: sources (in list order), group
@@ -78,7 +74,7 @@ func buildManagedInventory(ctx context.Context, in managedInventoryInput) (*buil
 	res := &buildResult{Inventory: inv}
 	seen := map[string]bool{}
 	for i, h := range hosts {
-		name, secret, err := addHostElement(ctx, inv, h)
+		name, err := addHostElement(ctx, inv, h)
 		if err != nil {
 			return nil, fmt.Errorf("hosts[%d]: %w", i, err)
 		}
@@ -86,9 +82,6 @@ func buildManagedInventory(ctx context.Context, in managedInventoryInput) (*buil
 			return nil, fmt.Errorf("hosts[%d]: host %q is listed more than once", i, name)
 		}
 		seen[name] = true
-		if secret {
-			res.SecretHosts = append(res.SecretHosts, name)
-		}
 	}
 
 	members, err := dynamicElements(ctx, in.Memberships)
@@ -107,7 +100,6 @@ func buildManagedInventory(ctx context.Context, in managedInventoryInput) (*buil
 	if err := inv.Validate(); err != nil {
 		return nil, err
 	}
-	sort.Strings(res.SecretHosts)
 	return res, nil
 }
 
@@ -260,51 +252,44 @@ func addGroupElement(_ context.Context, inv *inventory.Inventory, v tftypes.Valu
 	return nil
 }
 
-// addHostElement adds one host and reports whether it declares a write-only
-// secret (any *_wo_version set).
-func addHostElement(_ context.Context, inv *inventory.Inventory, v tftypes.Value) (string, bool, error) {
+// addHostElement adds one host and returns its name.
+func addHostElement(_ context.Context, inv *inventory.Inventory, v tftypes.Value) (string, error) {
 	fields, name, isName, err := objectFields(v)
 	if err != nil {
-		return "", false, err
+		return "", err
 	}
 	if isName {
 		inv.Host(name)
-		return name, false, nil
+		return name, nil
 	}
 	if name, err = stringField(fields, "name", true); err != nil {
-		return "", false, err
+		return "", err
 	}
 	user, err := varsField(fields, "variables")
 	if err != nil {
-		return "", false, err
+		return "", err
 	}
 	cg, err := field(fields, "connection_options")
 	if err != nil {
-		return "", false, err
+		return "", err
 	}
 	conn, err := connectionFromGo(cg)
 	if err != nil {
-		return "", false, fmt.Errorf("host %q: %w", name, err)
+		return "", fmt.Errorf("host %q: %w", name, err)
 	}
 	vars, err := hostVars(user, conn)
 	if err != nil {
-		return "", false, fmt.Errorf("host %q: %w", name, err)
+		return "", fmt.Errorf("host %q: %w", name, err)
 	}
 	groups, err := stringsField(fields, "groups")
 	if err != nil {
-		return "", false, err
+		return "", err
 	}
 	maps.Copy(inv.Host(name).Vars, vars)
 	for _, g := range groups {
 		inv.AddHostToGroup(name, g)
 	}
-	secret := false
-	for _, k := range []string{"password_wo_version", "private_key_wo_version", "become_password_wo_version"} {
-		if s, err := stringField(fields, k, false); err == nil && s != "" {
-			secret = true
-		}
-	}
-	return name, secret, nil
+	return name, nil
 }
 
 func addMembershipElement(inv *inventory.Inventory, v tftypes.Value) error {

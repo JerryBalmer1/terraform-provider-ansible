@@ -32,12 +32,29 @@ ephemeral "ansible_ssh_identity" "deploy" {
   private_key_file = "${path.module}/deploy_ed25519"
 }
 
+variable "env" {
+  type    = string
+  default = "lab"
+}
+
+# run_id is required and must be computable again on the next plan, where
+# data "ansible_run" reads the run. random_id keeps its value in state and
+# gets a new one whenever the keeper changes, so every trigger is a new,
+# addressable run and older runs stay on disk. (timestamp() would change on
+# every plan, so nothing could ever read the run back.)
+resource "random_id" "site_run" {
+  byte_length = 4
+  keepers = {
+    web = docker_container.web.id
+  }
+}
+
 action "ansible_playbook_run" "site" {
   config {
     content   = ansible_content.site.path
     playbook  = "site.yml"
     inventory = ansible_inventory.lab.rendered
-    run_id    = "site"
+    run_id    = "${var.env}-site-${random_id.site_run.hex}"
 
     target = {
       container = {
@@ -78,6 +95,7 @@ resource "terraform_data" "web" {
 
 - `content` (String) Local directory with the project content (playbooks, roles, collections). It becomes runner's `project/` directory. Use `ansible_content.<name>.path`.
 - `playbook` (String) Playbook path relative to `content`, with forward slashes (for example `site.yml`).
+- `run_id` (String) Run identifier: the runner ident, the artifacts sub-directory, and the key `ansible_run` reads, so every run is addressable. Letters, digits, `.`, `_`, `-`; at most 128 characters. It must be a value the next plan can compute again: `data "ansible_run"` reads the run on the *next* plan, so it needs the same ID. Use a value stored in state, for example `"${var.env}-${random_id.run.hex}"` with `random_id` keepers tied to whatever triggers the run, so each new trigger gets a new ID and older runs stay on disk. Do not use `timestamp()`: it changes on every plan, so no later plan can name the run. Re-running with the same `run_id` replaces that run's artifacts.
 - `target` (Attributes) Where the worker runs. Set exactly one of `container`, `local` or `receptor`. (see [below for nested schema](#nestedatt--target))
 
 ### Optional
@@ -97,7 +115,6 @@ resource "terraform_data" "web" {
 - `host_secrets` (Map of Map of String, [Write-only](https://developer.hashicorp.com/terraform/language/resources/ephemeral#write-only-arguments)) Per-host secret variables (write-only): host name -> variable name -> value, for example `{ web01 = { ansible_password = "...", ansible_become_password = "..." } }`. Rendered as an in-memory `host_vars/<host>/zz-terraform-host-secrets.json` next to the playbook inside the streamed project; never written to `env/`, the controller disk, or the returned artifacts. Values of 4 or more characters are masked in the returned artifacts and messages. Pass ephemeral values (ephemeral variable or ephemeral resource output); a literal is stored in the saved plan file.
 - `inventory` (String) Inventory content (YAML, INI or JSON), written to runner's `inventory/hosts`. Use `ansible_inventory.<name>.rendered`. This is content, not a path. It is stored in the plan, so it must not hold secrets.
 - `limit` (String) Limit the run to hosts matching this pattern (`--limit`).
-- `run_id` (String) Run identifier: the runner ident, the artifacts sub-directory, and the key `ansible_run` reads. Letters, digits, `.`, `_`, `-`; at most 128 characters. Default: a random ID (then `ansible_run` cannot find the run by name). Re-running with the same `run_id` replaces the previous artifacts.
 - `secret_extra_vars` (Dynamic, [Write-only](https://developer.hashicorp.com/terraform/language/resources/ephemeral#write-only-arguments)) Extra variables holding secrets (an object or map; write-only). Sent as a file inside the streamed project directory and passed with `-e @file`; never written to `env/extravars` or the controller disk. Keys must not overlap `extra_vars`. String values of 4 or more characters are masked in the returned artifacts and messages. Pass an ephemeral value (ephemeral variable or ephemeral resource output); a literal is stored in the saved plan file.
 - `skip_tags` (List of String) Skip tasks with these tags (`--skip-tags`).
 - `ssh_private_key` (String, [Write-only](https://developer.hashicorp.com/terraform/language/resources/ephemeral#write-only-arguments)) SSH private key in PEM/OpenSSH format (write-only). Written to runner's `env/ssh_key`; runner loads it into an ssh-agent. Pass an ephemeral value (ephemeral variable or ephemeral resource output); a literal is stored in the saved plan file.

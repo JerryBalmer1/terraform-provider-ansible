@@ -21,7 +21,13 @@ ansible-runner 2.4.3 / ansible-core 2.21.6 / Python 3.12.15 on UBI9
 | scenario  | what it covers | worker result |
 |-----------|----------------|---------------|
 | `basic`   | debug, set_fact, set_stats, changed command, ignored failure, skipped task, loop, handler + notify, an unreachable ssh host, a play matching no hosts (warning) | `failed`, rc 4 |
-| `secrets` | `env/passwords`, `env/ssh_key` (a throwaway ed25519 key generated for this fixture), vault password file + vaulted var, `env/extravars` | `successful`, rc 0 |
+| `secrets` | `env/passwords`, vault password file + vaulted var, `env/extravars` | `successful`, rc 0 |
+
+`env/ssh_key` is deliberately not in any golden: a checked-in private key trips
+secret scanning and GitHub push protection. `stream.TestDockerWorkerSSHKey`
+(opt-in, `ANSIBLE_RUNNER_DOCKER_TEST=1`) covers it with an ed25519 key generated
+at test time: the key reaches the worker's ssh-agent, and its material appears
+nowhere in the worker output or the artifacts.
 
 Per scenario: `input/` (the private data dir exactly as `datadir.Files`
 renders it), `transmit.bin`, `worker.bin`, `processed/` (the
@@ -85,7 +91,7 @@ written as integers.
   filesystem hash order, so the capture sorts the walk (`sorted_walk.py`);
   `datadir.Entries` emits that sorted order. Observed for `secrets`:
   `env/ inventory/ project/ env/cmdline env/extravars env/passwords
-  env/settings env/ssh_key env/vault_password inventory/hosts
+  env/settings env/vault_password inventory/hosts
   project/site.yml project/vars/ project/vars/vaulted.yml`.
 - Directory entries: name with `/`, method 0, CRC 0, size 0,
   external attr `(S_IFDIR|perm)<<16 | 0x10` (`0x41ed0010` for 0755).
@@ -195,7 +201,8 @@ lines (callers must close the reader to interrupt a blocked read).
 - ssh key: runner wraps the command as `ssh-agent sh -c "trap 'rm -f
   .../ssh_key_data' EXIT && ssh-add .../ssh_key_data && rm -f ... &&
   ansible-playbook ..."`; the image needs `ssh-agent`/`ssh-add`. A `verbose`
-  event "Identity added: ... (comment)" leaks the key **comment**.
+  event "Identity added: ... (comment)" leaks the key **comment**
+  (observed in `TestDockerWorkerSSHKey`).
 - `env/extravars` is passed as `-e @/runner/env/extravars`; its values show
   up wherever the playbook prints them (they are not secrets by contract).
 - `env/envvars` values land in the `starting` status `env`, in

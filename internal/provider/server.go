@@ -29,7 +29,8 @@ type fullServer interface {
 	tfprotov6.ProviderServerWithListResource //nolint:staticcheck // see above
 }
 
-// writeOnlyActionServer drops exactly the framework's WriteOnly diagnostic from
+// writeOnlyActionServer (hashicorp/terraform-plugin-framework#1334) drops
+// exactly the framework's WriteOnly diagnostic from
 // ValidateActionConfig and forwards every other RPC unchanged. This is not a
 // mux: there is one framework server underneath. Remove it once the framework
 // allows WriteOnly action attributes.

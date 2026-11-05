@@ -55,7 +55,9 @@ func TestParseEveryGoldenEvent(t *testing.T) {
 	for _, typ := range []string{
 		PlaybookOnStart, PlaybookOnPlayStart, PlaybookOnTaskStart, RunnerOnStart, RunnerOnOK,
 		RunnerOnFailed, RunnerOnSkipped, RunnerOnUnreachable, RunnerItemOnOK, PlaybookOnNotify,
-		Warning, PlaybookOnNoHostsMatched, PlaybookOnStats, Verbose,
+		Warning, PlaybookOnNoHostsMatched, PlaybookOnStats,
+		// Verbose: the goldens no longer carry an ssh key, which was what produced
+		// one ("Identity added"); stream.TestDockerWorkerSSHKey asserts it instead.
 	} {
 		if !seen[typ] {
 			t.Errorf("expected %s in goldens", typ)

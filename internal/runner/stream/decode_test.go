@@ -107,10 +107,8 @@ func TestDecodeSecretsDoNotLeak(t *testing.T) {
 	}
 	files := treeFiles(t, dir)
 	files["worker.bin"] = mustRead(t, testdata("secrets", "worker.bin"))
-	key := mustRead(t, testdata("secrets", "input", "env", "ssh_key"))
-	keyBody := strings.Split(string(key), "\n")[1] // first base64 line of the key
 	for p, b := range files {
-		for _, secret := range []string{"FAKE-ssh-password-2222", "FAKE-vault-password-0000", "FAKE-vaulted-value-1111", keyBody} {
+		for _, secret := range []string{"FAKE-ssh-password-2222", "FAKE-vault-password-0000", "FAKE-vaulted-value-1111"} {
 			if bytes.Contains(b, []byte(secret)) {
 				t.Errorf("%s contains secret %q", p, secret)
 			}

@@ -3,11 +3,20 @@ package stream
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/pem"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 
+	"golang.org/x/crypto/ssh"
+
+	"github.com/JerryBalmer1/terraform-provider-ansible/internal/runner/datadir"
 	"github.com/JerryBalmer1/terraform-provider-ansible/internal/runner/events"
 )
 
@@ -82,5 +91,106 @@ func TestDockerWorkerRoundTrip(t *testing.T) {
 				t.Errorf("last event %s", last.Event)
 			}
 		})
+	}
+}
+
+// newTestSSHKey returns a fresh ed25519 private key in OpenSSH PEM form and
+// the base64 body of its first line (for leak checks). No private key is
+// checked into the repo: one in testdata trips secret scanning / push
+// protection.
+func newTestSSHKey(t *testing.T) (pemBytes []byte, body string) {
+	t.Helper()
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	blk, err := ssh.MarshalPrivateKey(priv, "tpa-runtime-test-key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pemBytes = pem.EncodeToMemory(blk)
+	return pemBytes, strings.Split(string(pemBytes), "\n")[1]
+}
+
+// TestDockerWorkerSSHKey runs a real worker with env/ssh_key set to a key
+// generated at test time. The playbook checks the key is loaded in the
+// ssh-agent runner wraps the run in; the key material must appear nowhere in
+// the worker output or the decoded artifacts. Opt-in like
+// TestDockerWorkerRoundTrip.
+func TestDockerWorkerSSHKey(t *testing.T) {
+	if os.Getenv("ANSIBLE_RUNNER_DOCKER_TEST") != "1" {
+		t.Skip("set ANSIBLE_RUNNER_DOCKER_TEST=1 to run against a real ansible-runner worker")
+	}
+	image := os.Getenv("ANSIBLE_RUNNER_DOCKER_IMAGE")
+	if image == "" {
+		image = "tpa-runner-capture"
+	}
+	key, keyBody := newTestSSHKey(t)
+	d := datadir.DataDir{
+		Project: fstest.MapFS{"site.yml": {Data: []byte(`- hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: ssh key is loaded in the agent
+      ansible.builtin.command: ssh-add -l
+      changed_when: false
+`)}},
+		Inventory: []byte("localhost ansible_connection=local ansible_python_interpreter=auto_silent\n"),
+		SSHKey:    key,
+		Ident:     "ssh-key",
+		Playbook:  "site.yml",
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	in, err := Encode(ctx, d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(ctx, "docker", "run", "-i", "--rm", image,
+		"ansible-runner", "worker", "--private-data-dir=/runner")
+	cmd.Stdin = in
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	_ = cmd.Run() // the exit code is the playbook rc; judged from the stream below
+	dir := t.TempDir()
+	sink := &recSink{}
+	res, err := Decode(ctx, bytes.NewReader(stdout.Bytes()), sink, WithArtifactsDir(dir))
+	if err != nil {
+		t.Fatalf("decode: %v; stderr: %s", err, stderr.String())
+	}
+	if res.Status != "successful" || res.RC != 0 {
+		out, _ := os.ReadFile(filepath.Join(dir, "stdout"))
+		t.Fatalf("result %+v, want successful/0; stdout:\n%s", res, out)
+	}
+	verbose := false
+	for _, ev := range sink.events {
+		if ev.Event != events.Verbose {
+			continue
+		}
+		v, err := events.ParseEventData(ev)
+		if err != nil {
+			t.Fatalf("verbose event: %v", err)
+		}
+		if _, unknown := v.(*events.UnknownData); unknown {
+			t.Error("verbose event is not modelled")
+		}
+		verbose = true
+	}
+	if !verbose {
+		t.Error(`no verbose event; runner emits "Identity added" when it loads env/ssh_key`)
+	}
+	if bytes.Contains(stdout.Bytes(), []byte(keyBody)) {
+		t.Error("worker output contains the private key")
+	}
+	if err := filepath.WalkDir(dir, func(p string, e os.DirEntry, err error) error {
+		if err != nil || e.IsDir() {
+			return err
+		}
+		b, err := os.ReadFile(p)
+		if err == nil && bytes.Contains(b, []byte(keyBody)) {
+			t.Errorf("%s contains the private key", p)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
 	}
 }

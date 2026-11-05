@@ -369,3 +369,18 @@ Leftover on this machine: image `tfansible-test-ee:dev`, which Lane E built for 
 11. **Experiment 01 above 64 MiB** was not run (memory). Is the 256 MiB ceiling from source good enough?
 12. **CLAUDE.md "Facts state their sources" rule.** Lane A added it; it is not a gns3 rule. Keep it?
 13. **`make` is not installed** on this machine. `.build.ps1` (Invoke-Build) covers Build, Lint, Test, Docs and TestAcc. Is the GNUmakefile still wanted, for CI and POSIX users?
+
+## 11. Decisions after review (2026-11-04)
+
+Jerry answered open questions 1, 3, 5 and 8. All four answers are implemented and staged.
+
+| Q | Decision | What changed |
+|---|---|---|
+| 1 | Keep the WriteOnly wrapper and file the framework issue. Add a test that says when to remove the wrapper | Filed [hashicorp/terraform-plugin-framework#1334](https://github.com/hashicorp/terraform-plugin-framework/issues/1334). `internal/provider/server_test.go` has three tests: `TestFrameworkStillRejectsWriteOnlyActionAttributes` runs the unwrapped framework server against a minimal write-only action and fails, citing #1334, once the framework stops emitting the diagnostic; `TestWriteOnlyActionServerDropsOnlyThatDiagnostic` checks the wrapper keeps every other diagnostic; `TestProtocol6ServerForwardsListResources` checks it still forwards list-resource and action RPCs |
+| 3 | Drop the `*_wo` attributes from `ansible_host` | Removed `password_wo`, `private_key_wo` and `become_password_wo` with their `_version` attributes, and the inventory's plan warning about them. A configuration that still sets one now fails validation with `Unsupported argument` (`TestAccHost_noSecretAttributes`). Migration: move the value to `host_secrets` on `ansible_playbook_run`; see README, CHANGELOG and `internal/inventory/UPSTREAM_DIFF.md`. Upstream v1.5.0 never had these attributes, so migrating from upstream is unaffected |
+| 5 | Generate test keys at runtime | Deleted `internal/runner/testdata/secrets/input/env/ssh_key`. Recaptured the `secrets` golden with the same pinned image (`tpa-runner-capture`, runner 2.4.3), without the key and without the playbook's `ssh-add -l` task. `stream.TestDockerWorkerSSHKey` (opt-in) generates an ed25519 key, checks that ssh-agent loads it in a real worker, and checks the key appears in neither the worker output nor the artifacts. Golden coverage of the `verbose` event moved there too, because the "Identity added" line was the only golden verbose event. `playbook_run_action_test.go` no longer contains an armored fake key. The tree now has no `BEGIN … PRIVATE KEY` block |
+| 8 | Make `run_id` required | `run_id` is `Required` and the random default is gone. The description and examples use `"${var.env}-site-${random_id.site_run.hex}"` with `random_id` keepers tied to the trigger. They also explain why `timestamp()` won't work: it changes on every plan, so the next plan's `data "ansible_run"` could never name the run. The "missing run_id" validation case is covered |
+
+Checks run after these changes: `Invoke-Build Build, Lint, Test` PASS. `Invoke-Build TestAcc` with `ANSIBLE_ACC_E2E=1` and `ANSIBLE_E2E_IMAGE` set PASS (28 TestAcc tests, including the end-to-end test). The opt-in Docker suites PASS: runner round trip and SSH key, the container target, builder drift, the action e2e and the real codec. `Invoke-Build Docs` regenerated `docs/` and the skill.
+
+Questions still open: 2, 4, 6, 7, 9, 10, 11, 12, 13.

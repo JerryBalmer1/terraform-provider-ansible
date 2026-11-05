@@ -3,12 +3,12 @@
 page_title: "ansible_host Resource - ansible"
 subcategory: ""
 description: |-
-  An Ansible inventory host. Pass hosts to ansible_inventory to render a runnable inventory. Attribute names id, name, groups and variables match ansible/ansible v1.5.0, so state written by that provider is read as is, and the cloud.terraform.terraform_provider inventory plugin still finds these resources (it reads name, groups and variables). The resource never contacts the host.
+  An Ansible inventory host. Pass hosts to ansible_inventory to render a runnable inventory. Attribute names id, name, groups and variables match ansible/ansible v1.5.0, so state written by that provider is read as is, and the cloud.terraform.terraform_provider inventory plugin still finds these resources (it reads name, groups and variables). The resource never contacts the host. It has no secret attributes: Terraform keeps write-only values only during the resource's own apply, so they could never reach a run. Pass connection and become secrets to ansible_playbook_run (host_secrets, connection_password, become_password, ssh_private_key) instead.
 ---
 
 # ansible_host (Resource)
 
-An Ansible inventory host. Pass hosts to `ansible_inventory` to render a runnable inventory. Attribute names `id`, `name`, `groups` and `variables` match `ansible/ansible` v1.5.0, so state written by that provider is read as is, and the `cloud.terraform.terraform_provider` inventory plugin still finds these resources (it reads `name`, `groups` and `variables`). The resource never contacts the host.
+An Ansible inventory host. Pass hosts to `ansible_inventory` to render a runnable inventory. Attribute names `id`, `name`, `groups` and `variables` match `ansible/ansible` v1.5.0, so state written by that provider is read as is, and the `cloud.terraform.terraform_provider` inventory plugin still finds these resources (it reads `name`, `groups` and `variables`). The resource never contacts the host. It has no secret attributes: Terraform keeps write-only values only during the resource's own apply, so they could never reach a run. Pass connection and become secrets to `ansible_playbook_run` (`host_secrets`, `connection_password`, `become_password`, `ssh_private_key`) instead.
 
 ## Example Usage
 
@@ -46,15 +46,9 @@ resource "ansible_host" "win" {
     user            = "Administrator"
   }
 
-  # Write-only: never stored in plan or state. Bump the version to rotate.
-  password_wo         = var.windows_admin_password
-  password_wo_version = "1"
-}
-
-variable "windows_admin_password" {
-  type      = string
-  sensitive = true
-  ephemeral = true
+  # No secrets here: hosts are stored in state. The password goes to the run,
+  # for example host_secrets = { win01 = { ansible_password = var.windows_admin_password } }
+  # on action "ansible_playbook_run".
 }
 ```
 
@@ -67,17 +61,9 @@ variable "windows_admin_password" {
 
 ### Optional
 
-> **NOTE**: [Write-only arguments](https://developer.hashicorp.com/terraform/language/resources/ephemeral#write-only-arguments) are supported in Terraform 1.11 and later.
-
-- `become_password_wo` (String, Sensitive, [Write-only](https://developer.hashicorp.com/terraform/language/resources/ephemeral#write-only-arguments)) Privilege escalation password (`ansible_become_password`). Write-only (Terraform 1.11+): never stored in plan or state and never rendered into `ansible_inventory.rendered`. Terraform does not keep write-only values after this resource's apply, so they cannot reach a later `ansible_playbook_run`; pass run-time secrets through that action's write-only attributes instead. Change the matching `*_wo_version` to signal a rotation.
-- `become_password_wo_version` (String) Arbitrary version string for the write-only Privilege escalation password (`ansible_become_password`). Terraform cannot diff write-only values, so change this to make the change visible in a plan.
 - `connection_options` (Attributes) Typed connection settings rendered into `ansible_*` inventory variables (for example `type = "psrp"` becomes `ansible_connection: psrp`). A variable set here must not also appear in `variables`. Not read by the `cloud.terraform.terraform_provider` inventory plugin, which only sees `variables`. (see [below for nested schema](#nestedatt--connection_options))
 - `groups` (List of String) Groups this host belongs to. Membership is the union of this list, `ansible_group_membership` resources naming the host, and inventory sources; listing the same pair twice is harmless.
 - `inventory` (String) Optional inventory namespace, used only in the resource identity `{inventory, name}` so the same host name can exist in several inventories. Changing it replaces the resource.
-- `password_wo` (String, Sensitive, [Write-only](https://developer.hashicorp.com/terraform/language/resources/ephemeral#write-only-arguments)) Connection password (`ansible_password`). Write-only (Terraform 1.11+): never stored in plan or state and never rendered into `ansible_inventory.rendered`. Terraform does not keep write-only values after this resource's apply, so they cannot reach a later `ansible_playbook_run`; pass run-time secrets through that action's write-only attributes instead. Change the matching `*_wo_version` to signal a rotation.
-- `password_wo_version` (String) Arbitrary version string for the write-only Connection password (`ansible_password`). Terraform cannot diff write-only values, so change this to make the change visible in a plan.
-- `private_key_wo` (String, Sensitive, [Write-only](https://developer.hashicorp.com/terraform/language/resources/ephemeral#write-only-arguments)) SSH private key in PEM or OpenSSH format. Write-only (Terraform 1.11+): never stored in plan or state and never rendered into `ansible_inventory.rendered`. Terraform does not keep write-only values after this resource's apply, so they cannot reach a later `ansible_playbook_run`; pass run-time secrets through that action's write-only attributes instead. Change the matching `*_wo_version` to signal a rotation.
-- `private_key_wo_version` (String) Arbitrary version string for the write-only SSH private key in PEM or OpenSSH format. Terraform cannot diff write-only values, so change this to make the change visible in a plan.
 - `variables` (Dynamic) Host variables: an object of any HCL values (strings, numbers, bools, lists, objects). Stored in state in plain text; do not put secrets here.
 
 ### Read-Only

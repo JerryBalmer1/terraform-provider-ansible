@@ -31,13 +31,7 @@ resource "ansible_host" "win" {
     user            = "Administrator"
   }
 
-  # Write-only: never stored in plan or state. Bump the version to rotate.
-  password_wo         = var.windows_admin_password
-  password_wo_version = "1"
-}
-
-variable "windows_admin_password" {
-  type      = string
-  sensitive = true
-  ephemeral = true
+  # No secrets here: hosts are stored in state. The password goes to the run,
+  # for example host_secrets = { win01 = { ansible_password = var.windows_admin_password } }
+  # on action "ansible_playbook_run".
 }

@@ -47,7 +47,6 @@ func goldenDataDir(t testing.TB, s string) datadir.DataDir {
 			Inventory:     mustRead(t, testdata("secrets", "input", "inventory", "hosts")),
 			ExtraVars:     map[string]any{"tpa_extra": "fake-extravar-value"},
 			Passwords:     map[string]string{`^SSH password:\s*?$`: "FAKE-ssh-password-2222"},
-			SSHKey:        mustRead(t, testdata("secrets", "input", "env", "ssh_key")),
 			VaultPassword: []byte("FAKE-vault-password-0000\n"),
 			Ident:         "fixed-ident",
 			Playbook:      "site.yml",

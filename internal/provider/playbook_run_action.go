@@ -2,8 +2,6 @@ package provider
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -254,10 +252,13 @@ func (a *playbookRunAction) Schema(_ context.Context, _ action.SchemaRequest, re
 				},
 			},
 			"run_id": schema.StringAttribute{
-				Optional: true,
-				MarkdownDescription: "Run identifier: the runner ident, the artifacts sub-directory, and the key `ansible_run` reads. " +
-					"Letters, digits, `.`, `_`, `-`; at most 128 characters. Default: a random ID (then `ansible_run` cannot find the run by name). " +
-					"Re-running with the same `run_id` replaces the previous artifacts.",
+				Required: true,
+				MarkdownDescription: "Run identifier: the runner ident, the artifacts sub-directory, and the key `ansible_run` reads, so " +
+					"every run is addressable. Letters, digits, `.`, `_`, `-`; at most 128 characters. It must be a value the next plan " +
+					"can compute again: `data \"ansible_run\"` reads the run on the *next* plan, so it needs the same ID. Use a value " +
+					"stored in state, for example `\"${var.env}-${random_id.run.hex}\"` with `random_id` keepers tied to whatever " +
+					"triggers the run, so each new trigger gets a new ID and older runs stay on disk. Do not use `timestamp()`: it " +
+					"changes on every plan, so no later plan can name the run. Re-running with the same `run_id` replaces that run's artifacts.",
 			},
 			"artifacts_dir": schema.StringAttribute{
 				Optional:            true,
@@ -498,12 +499,7 @@ func (a *playbookRunAction) buildRun(ctx context.Context, m *playbookRunModel) (
 	}
 
 	// Run ID and artifacts.
-	p.runID = m.RunID.ValueString()
-	if p.runID == "" {
-		var b [8]byte
-		_, _ = rand.Read(b[:])
-		p.runID = "run-" + hex.EncodeToString(b[:])
-	}
+	p.runID = m.RunID.ValueString() // required; validated by runIDPattern
 	p.dir = runDir(m.ArtifactsDir.ValueString(), p.runID)
 
 	// Variables.

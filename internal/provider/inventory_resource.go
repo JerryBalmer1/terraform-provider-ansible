@@ -3,8 +3,6 @@ package provider
 import (
 	"context"
 	"errors"
-	"fmt"
-	"strings"
 
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/path"
@@ -154,42 +152,35 @@ func (r *inventoryResource) IdentitySchema(_ context.Context, _ resource.Identit
 
 // render builds and renders the model. It returns errUnknownValue when inputs
 // are not yet known.
-func (r *inventoryResource) render(ctx context.Context, m inventoryModel) (string, []string, error) {
+func (r *inventoryResource) render(ctx context.Context, m inventoryModel) (string, error) {
 	in := managedInventoryInput{Hosts: m.Hosts, Groups: m.Groups, Memberships: m.GroupMemberships}
 	if m.Sources.IsUnknown() {
-		return "", nil, errUnknownValue
+		return "", errUnknownValue
 	}
 	if !m.Sources.IsNull() {
 		var srcs []inventorySourceModel
 		if diags := m.Sources.ElementsAs(ctx, &srcs, false); diags.HasError() {
 			// Unknown nested values surface as conversion errors.
-			return "", nil, errUnknownValue
+			return "", errUnknownValue
 		}
 		for _, s := range srcs {
 			if s.Path.IsUnknown() || s.Content.IsUnknown() || s.Format.IsUnknown() {
-				return "", nil, errUnknownValue
+				return "", errUnknownValue
 			}
 			in.Sources = append(in.Sources, inventorySource{Path: s.Path.ValueString(), Content: s.Content.ValueString(), Format: s.Format.ValueString()})
 		}
 	}
 	vars, err := dynamicToVars(ctx, m.Variables)
 	if err != nil {
-		return "", nil, err
+		return "", err
 	}
 	in.Variables = vars
 	res, err := buildManagedInventory(ctx, in)
 	if err != nil {
-		return "", nil, err
+		return "", err
 	}
 	out, err := res.Inventory.RenderYAML()
-	return out, res.SecretHosts, err
-}
-
-func secretHostsWarning(hosts []string) (string, string) {
-	return "Host write-only secrets are not part of the inventory",
-		fmt.Sprintf("Hosts %s set a *_wo_version, but Terraform does not keep write-only values, so `rendered` cannot "+
-			"contain them. Pass connection and become secrets to `ansible_playbook_run` through its write-only attributes.",
-			strings.Join(hosts, ", "))
+	return out, err
 }
 
 func (r *inventoryResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
@@ -202,7 +193,7 @@ func (r *inventoryResource) ModifyPlan(ctx context.Context, req resource.ModifyP
 		return
 	}
 	m.ID = m.Name
-	out, secretHosts, err := r.render(ctx, m)
+	out, err := r.render(ctx, m)
 	switch {
 	case errors.Is(err, errUnknownValue):
 		m.Rendered, m.ContentSHA256 = types.StringUnknown(), types.StringUnknown()
@@ -211,9 +202,6 @@ func (r *inventoryResource) ModifyPlan(ctx context.Context, req resource.ModifyP
 		return
 	default:
 		m.Rendered, m.ContentSHA256 = types.StringValue(out), types.StringValue(inventory.SHA256Hex(out))
-		if len(secretHosts) > 0 {
-			resp.Diagnostics.AddWarning(secretHostsWarning(secretHosts))
-		}
 	}
 	resp.Diagnostics.Append(resp.Plan.Set(ctx, &m)...)
 }
@@ -247,7 +235,7 @@ func (r *inventoryResource) Update(ctx context.Context, req resource.UpdateReque
 }
 
 func (r *inventoryResource) apply(ctx context.Context, m *inventoryModel, diags diagAppender) {
-	out, _, err := r.render(ctx, *m)
+	out, err := r.render(ctx, *m)
 	if err != nil {
 		diags.AddError("Invalid inventory", err.Error())
 		return

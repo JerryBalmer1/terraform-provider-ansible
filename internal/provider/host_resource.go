@@ -30,18 +30,12 @@ func NewHostResource() resource.Resource { return &hostResource{} }
 type hostResource struct{}
 
 type hostModel struct {
-	ID                      types.String  `tfsdk:"id"`
-	Name                    types.String  `tfsdk:"name"`
-	Inventory               types.String  `tfsdk:"inventory"`
-	Groups                  types.List    `tfsdk:"groups"`
-	Variables               types.Dynamic `tfsdk:"variables"`
-	Connection              types.Object  `tfsdk:"connection_options"`
-	PasswordWO              types.String  `tfsdk:"password_wo"`
-	PasswordWOVersion       types.String  `tfsdk:"password_wo_version"`
-	PrivateKeyWO            types.String  `tfsdk:"private_key_wo"`
-	PrivateKeyWOVersion     types.String  `tfsdk:"private_key_wo_version"`
-	BecomePasswordWO        types.String  `tfsdk:"become_password_wo"`
-	BecomePasswordWOVersion types.String  `tfsdk:"become_password_wo_version"`
+	ID         types.String  `tfsdk:"id"`
+	Name       types.String  `tfsdk:"name"`
+	Inventory  types.String  `tfsdk:"inventory"`
+	Groups     types.List    `tfsdk:"groups"`
+	Variables  types.Dynamic `tfsdk:"variables"`
+	Connection types.Object  `tfsdk:"connection_options"`
 }
 
 type hostIdentityModel struct {
@@ -53,39 +47,12 @@ func (r *hostResource) Metadata(_ context.Context, req resource.MetadataRequest,
 	resp.TypeName = req.ProviderTypeName + "_host"
 }
 
-const writeOnlyNote = " Write-only (Terraform 1.11+): never stored in plan or state and never rendered into " +
-	"`ansible_inventory.rendered`. Terraform does not keep write-only values after this resource's apply, so they cannot " +
-	"reach a later `ansible_playbook_run`; pass run-time secrets through that action's write-only attributes instead. " +
-	"Change the matching `*_wo_version` to signal a rotation."
-
-func writeOnlyPair(what string) (schema.StringAttribute, schema.StringAttribute) {
-	wo := schema.StringAttribute{
-		Optional:            true,
-		WriteOnly:           true,
-		Sensitive:           true,
-		MarkdownDescription: what + "." + writeOnlyNote,
-	}
-	ver := schema.StringAttribute{
-		Optional: true,
-		MarkdownDescription: "Arbitrary version string for the write-only " + what + ". Terraform cannot diff write-only " +
-			"values, so change this to make the change visible in a plan.",
-	}
-	return wo, ver
-}
-
 func (r *hostResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
-	pw, pwv := writeOnlyPair("Connection password (`ansible_password`)")
-	pk, pkv := writeOnlyPair("SSH private key in PEM or OpenSSH format")
-	bp, bpv := writeOnlyPair("Privilege escalation password (`ansible_become_password`)")
-	pwv.Validators = []validator.String{stringvalidator.AlsoRequires(path.MatchRoot("password_wo"))}
-	pkv.Validators = []validator.String{stringvalidator.AlsoRequires(path.MatchRoot("private_key_wo"))}
-	bpv.Validators = []validator.String{stringvalidator.AlsoRequires(path.MatchRoot("become_password_wo"))}
-
 	resp.Schema = schema.Schema{
 		MarkdownDescription: "An Ansible inventory host. Pass hosts to `ansible_inventory` to render a runnable inventory. " +
 			"Attribute names `id`, `name`, `groups` and `variables` match `ansible/ansible` v1.5.0, so state written by that " +
 			"provider is read as is, and the `cloud.terraform.terraform_provider` inventory plugin still finds these resources " +
-			"(it reads `name`, `groups` and `variables`). The resource never contacts the host.",
+			"(it reads `name`, `groups` and `variables`). The resource never contacts the host. It has no secret attributes: Terraform keeps write-only values only during the resource's own apply, so they could never reach a run. Pass connection and become secrets to `ansible_playbook_run` (`host_secrets`, `connection_password`, `become_password`, `ssh_private_key`) instead.",
 		Version: 1,
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
@@ -118,13 +85,7 @@ func (r *hostResource) Schema(_ context.Context, _ resource.SchemaRequest, resp 
 					"Stored in state in plain text; do not put secrets here.",
 				Validators: []validator.Dynamic{variablesObjectValidator{}},
 			},
-			"connection_options":         connectionSchemaAttribute(),
-			"password_wo":                pw,
-			"password_wo_version":        pwv,
-			"private_key_wo":             pk,
-			"private_key_wo_version":     pkv,
-			"become_password_wo":         bp,
-			"become_password_wo_version": bpv,
+			"connection_options": connectionSchemaAttribute(),
 		},
 	}
 }
@@ -214,9 +175,6 @@ func (r *hostResource) UpgradeState(context.Context) map[int64]resource.StateUpg
 			ID: id, Name: name, Groups: members, Variables: vars,
 			Inventory:  types.StringNull(),
 			Connection: types.ObjectNull(connectionAttrTypes()),
-			PasswordWO: types.StringNull(), PasswordWOVersion: types.StringNull(),
-			PrivateKeyWO: types.StringNull(), PrivateKeyWOVersion: types.StringNull(),
-			BecomePasswordWO: types.StringNull(), BecomePasswordWOVersion: types.StringNull(),
 		}
 	})}
 }
@@ -232,8 +190,6 @@ func (r *hostResource) write(ctx context.Context, get stateGetter, state stateSe
 		return
 	}
 	m.ID = m.Name
-	// Write-only values are null in the plan already; make it explicit.
-	m.PasswordWO, m.PrivateKeyWO, m.BecomePasswordWO = types.StringNull(), types.StringNull(), types.StringNull()
 	diags.Append(state.Set(ctx, &m)...)
 	if identity != nil {
 		diags.Append(identity.Set(ctx, hostIdentityModel{Inventory: m.Inventory, Name: m.Name})...)
