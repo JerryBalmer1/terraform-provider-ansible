@@ -3,6 +3,7 @@ module github.com/JerryBalmer1/terraform-provider-ansible
 go 1.25.8
 
 require (
+	github.com/JerryBalmer1/terraform-provider-ansible/sdk v0.0.0-00010101000000-000000000000
 	github.com/containerd/errdefs v1.0.0
 	github.com/go-git/go-git/v5 v5.19.2
 	github.com/hashicorp/go-version v1.9.0
@@ -15,6 +16,7 @@ require (
 	github.com/itchyny/gojq v0.12.20
 	github.com/moby/moby/api v1.56.1
 	github.com/moby/moby/client v0.6.2
+	github.com/santhosh-tekuri/jsonschema/v6 v6.0.2
 	golang.org/x/crypto v0.53.0
 	gopkg.in/yaml.v3 v3.0.1
 )
@@ -122,3 +124,5 @@ require (
 	gopkg.in/warnings.v0 v0.1.2 // indirect
 	gopkg.in/yaml.v2 v2.4.0 // indirect
 )
+
+replace github.com/JerryBalmer1/terraform-provider-ansible/sdk => ./sdk
