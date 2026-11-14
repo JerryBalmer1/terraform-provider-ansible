@@ -48,7 +48,7 @@ output "docker_engine" {
 - `engine_api_version` (String) Docker Engine API version (`container` only).
 - `engine_os` (String) Engine OS type (`linux` or `windows`; `container` only).
 - `engine_version` (String) Docker Engine version (`container` only; null otherwise or when unreachable).
-- `ledger_plugin` (Boolean) `local` only: whether ansible-runner's Python has the ledger plugin. Null for other targets (the EE image decides).
+- `lineage_plugin` (Boolean) `local` only: whether ansible-runner's Python has the lineage plugin. Null for other targets (the EE image decides).
 - `os` (String) Controller OS (`linux`, `darwin`, `windows`, ...).
 - `reason` (String) Why the runtime is invalid (empty when valid).
 - `valid` (Boolean) Whether runs on this target can work from this controller.

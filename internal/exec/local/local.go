@@ -2,18 +2,20 @@
 // controller. On native Windows ansible-runner cannot run (it imports fcntl,
 // pwd and termios), so Run returns exec.ErrUnsupported there.
 //
-// The ledger plugin lives in the provider's EE image. A host Python only has
-// it if the user installed it, so LedgerPluginInstalled lets the caller warn
+// The lineage plugin lives in the provider's EE image. A host Python only has
+// it if the user installed it, so LineagePluginInstalled lets the caller warn
 // (never fail) when it is missing.
 package local
 
 import (
+	"context"
+
 	"github.com/JerryBalmer1/terraform-provider-ansible/internal/exec"
 )
 
-// PluginEntryPoint is the ledger plugin's entry-point name in the
-// ansible_runner.plugins group (see internal/ledger/plugin/pyproject.toml).
-const PluginEntryPoint = "terraform_ledger"
+// PluginEntryPoint is the lineage plugin's entry-point name in the
+// ansible_runner.plugins group (see internal/lineage/plugin/pyproject.toml).
+const PluginEntryPoint = "terraform_lineage"
 
 // Target is the local execution target.
 type Target struct {
@@ -34,3 +36,7 @@ func (t *Target) runner() string {
 	}
 	return "ansible-runner"
 }
+
+// Cancel is not supported for the local target in build pass 2: local runs
+// are a single host subprocess that the action's context already stops.
+func (t *Target) Cancel(context.Context, string) error { return exec.ErrNotImplemented }

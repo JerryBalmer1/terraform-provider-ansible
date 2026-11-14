@@ -1,4 +1,4 @@
-package ledger
+package lineage
 
 import (
 	"errors"
@@ -38,13 +38,13 @@ func copyTree(t *testing.T, src string) string {
 	return dst
 }
 
-func TestReadPluginLedgerFailed(t *testing.T) {
+func TestReadPluginLineageFailed(t *testing.T) {
 	l, x, err := ReadExtra("testdata/failed")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if x.Source != SourcePlugin || l.RunID != "my-run" || l.Ident != "run1" || l.Status != "failed" || l.RC != 2 {
-		t.Fatalf("ledger %+v extra %+v", l, x)
+		t.Fatalf("lineage %+v extra %+v", l, x)
 	}
 	if !slices.Equal(l.FailedHosts, []string{"h2"}) || !slices.Equal(l.ChangedHosts, []string{"h1", "h2"}) {
 		t.Fatalf("hosts: failed %v changed %v", l.FailedHosts, l.ChangedHosts)
@@ -154,7 +154,7 @@ func TestPluginFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"pyproject.toml", "ansible_runner_ledger/__init__.py"} {
+	for _, name := range []string{"pyproject.toml", "ansible_runner_lineage/__init__.py"} {
 		b, err := fs.ReadFile(fsys, name)
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)

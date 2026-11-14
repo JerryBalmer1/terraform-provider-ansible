@@ -22,7 +22,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-log/tflog"
 
 	"github.com/JerryBalmer1/terraform-provider-ansible/internal/exec"
-	"github.com/JerryBalmer1/terraform-provider-ansible/internal/ledger"
+	"github.com/JerryBalmer1/terraform-provider-ansible/internal/lineage"
 	"github.com/JerryBalmer1/terraform-provider-ansible/internal/runner/datadir"
 	"github.com/JerryBalmer1/terraform-provider-ansible/internal/runner/stream"
 )
@@ -170,7 +170,7 @@ func (a *playbookRunAction) Schema(_ context.Context, _ action.SchemaRequest, re
 								Required: true,
 								MarkdownDescription: "Execution environment image. Pin it by digest (`repo@sha256:...`) or image ID " +
 									"(`sha256:...`); a tag works but draws a warning. The image needs `ansible-runner` on PATH; " +
-									"the provider's base EE also carries the ledger plugin.",
+									"the provider's base EE also carries the lineage plugin.",
 							},
 							"engine_host": schema.StringAttribute{
 								Optional: true,
@@ -186,8 +186,8 @@ func (a *playbookRunAction) Schema(_ context.Context, _ action.SchemaRequest, re
 					"local": schema.SingleNestedAttribute{
 						Optional: true,
 						MarkdownDescription: "Run `ansible-runner worker` as a subprocess on this POSIX controller. " +
-							"Rejected on native Windows. Without the ledger plugin in that Python environment the run still works " +
-							"and the action warns; `ansible_run` then rebuilds the ledger from the artifacts.",
+							"Rejected on native Windows. Without the lineage plugin in that Python environment the run still works " +
+							"and the action warns; `ansible_run` then rebuilds the lineage from the artifacts.",
 						Attributes: map[string]schema.Attribute{
 							"runner_path": schema.StringAttribute{
 								Optional:            true,
@@ -791,12 +791,12 @@ func (a *playbookRunAction) report(ctx context.Context, p *runPlan, res stream.R
 	if res.ArtifactsDir != "" {
 		dir = res.ArtifactsDir
 	}
-	l, x, lerr := ledger.ReadExtra(dir)
+	l, x, lerr := lineage.ReadExtra(dir)
 	if lerr == nil {
 		if status == "" {
 			status = l.Status
 		}
-		a.ledgerWarning(ctx, p, x, resp)
+		a.lineageWarning(ctx, p, x, resp)
 	}
 
 	summary := runSummary(l, lerr == nil)
@@ -824,18 +824,18 @@ func (a *playbookRunAction) report(ctx context.Context, p *runPlan, res stream.R
 	}
 }
 
-func runSummary(l ledger.Ledger, ok bool) string {
+func runSummary(l lineage.Record, ok bool) string {
 	if !ok || len(l.Stats) == 0 {
 		return ""
 	}
 	return fmt.Sprintf(": %d host(s), changed: [%s], failed: [%s]", len(l.Stats), strings.Join(l.ChangedHosts, ", "), strings.Join(l.FailedHosts, ", "))
 }
 
-func (a *playbookRunAction) ledgerWarning(ctx context.Context, p *runPlan, x ledger.Extra, resp *action.InvokeResponse) {
-	if x.Source == ledger.SourcePlugin {
+func (a *playbookRunAction) lineageWarning(ctx context.Context, p *runPlan, x lineage.Extra, resp *action.InvokeResponse) {
+	if x.Source == lineage.SourcePlugin {
 		return
 	}
-	detail := "The worker did not write ledger.json, so the ledger plugin is not installed where the worker ran. " +
+	detail := "The worker did not write lineage.json, so the lineage plugin is not installed where the worker ran. " +
 		"The run itself is unaffected; data \"ansible_run\" rebuilds status, rc and per-host stats from the artifacts, " +
 		"but the run_id and start time come from the artifacts directory instead."
 	switch p.target.Kind {
@@ -843,10 +843,10 @@ func (a *playbookRunAction) ledgerWarning(ctx context.Context, p *runPlan, x led
 		installed, err := a.deps.localPlugin(ctx, p.target.RunnerPath)
 		if err == nil && !installed {
 			detail += " Install it into ansible-runner's Python environment: pip install the plugin package " +
-				"(the provider's ledger plugin, entry point ansible_runner.plugins/terraform_ledger)."
+				"(the provider's lineage plugin, entry point ansible_runner.plugins/terraform_lineage)."
 		}
 	case runTargetContainer:
-		detail += " Build the EE with ansible_execution_environment include_ledger_plugin = true."
+		detail += " Build the EE with ansible_execution_environment include_lineage_plugin = true."
 	}
-	resp.Diagnostics.AddWarning("Run ledger unavailable", detail)
+	resp.Diagnostics.AddWarning("Run lineage unavailable", detail)
 }

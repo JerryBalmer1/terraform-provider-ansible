@@ -36,7 +36,7 @@ The legacy `ansible_playbook` and `ansible_vault` **resources** remain in SDKv2.
 - run through ansible-runner (job events, artifacts)
 - separate content source from execution target
 - use containers or execution environments
-- keep a ledger
+- keep a lineage record
 - support Windows controllers
 - run at destroy time
 - fold drift or check-mode results back into plan
@@ -353,7 +353,7 @@ The report in [#54](https://github.com/ansible/terraform-provider-ansible/issues
 
 - **Nothing unbounded goes into state, ever.**
 - The action returns progress events only.
-- The run ledger lives on disk or in the EE ledger. It is read back by a data source that returns *bounded* summaries: stats per host, counts, a digest of the artifacts, and a path or URI to the full `job_events`.
+- The run lineage lives on disk or in the EE lineage. It is read back by a data source that returns *bounded* summaries: stats per host, counts, a digest of the artifacts, and a path or URI to the full `job_events`.
 - No stdout attribute exists anywhere.
 
 The upstream action already follows this rule, because actions have no state.
@@ -371,7 +371,7 @@ Primitive names refer to section "Proposed provider primitives". Counts are from
 | [31](https://github.com/ansible/terraform-provider-ansible/issues/31) | Playbook args don't change when updating | open | 4 / 4 | `args` is computed only in Create (L344-L470). Update reuses the stored `args` (L573), so new extra vars are ignored unless the resource is recreated. | **action** (config evaluated fresh at each invoke) |
 | [98](https://github.com/ansible/terraform-provider-ansible/issues/98) | can't handle extra_vars changing ("inconsistent final plan") | open | 4 / 1 | SDKv2 legacy type system plus unknown values at plan. Later reports also hit `ansible_host.variables`. | **resource** `ansible_host`/`ansible_inventory` on the framework, with correct unknown handling; **action** for runs |
 | [130](https://github.com/ansible/terraform-provider-ansible/issues/130) | Changing ssh key path should not invalidate the playbook | open | 0 / 0 | Every attribute change triggers Update, which re-runs. Connection details are mixed with desired state. | **action** (no state) plus **write-only** connection attributes on `ansible_inventory` |
-| [54](https://github.com/ansible/terraform-provider-ansible/issues/54) | gRPC "message larger than max" | open | 3 / 0 | §3: `CombinedOutput` goes into `ansible_playbook_stdout` in state. | **action** plus **data** `ansible_run` (bounded summary from the ledger) |
+| [54](https://github.com/ansible/terraform-provider-ansible/issues/54) | gRPC "message larger than max" | open | 3 / 0 | §3: `CombinedOutput` goes into `ansible_playbook_stdout` in state. | **action** plus **data** `ansible_run` (bounded summary from the lineage) |
 | [137](https://github.com/ansible/terraform-provider-ansible/issues/137) | Provider prints sensitive data like ansible_ssh_pass | open | 0 / 0 | Stdout and `args` are not sensitive. Verbose output echoes vars. | **ephemeral** `ansible_vault`, **write-only** connection secrets, no stdout in state |
 | [132](https://github.com/ansible/terraform-provider-ansible/issues/132) | Support secret variables | open | 0 / 2 | `extra_vars` is `map(string)` and not sensitive (L142-L148). The action's `extra_vars` is not sensitive either (L125-L130). | **action** `extra_vars` (dynamic) plus separate `secret_vars` (sensitive, accepts ephemeral values) passed through a runner `env/extravars` file (Lane 2) |
 | [34](https://github.com/ansible/terraform-provider-ansible/issues/34) | ansible_host without private key files | open | 8 / 3 | Every credential is a file path: `private_key_file`, `*_password_file`. Nothing is in-memory. | **ephemeral** `ansible_ssh_key` / **write-only** `connection.private_key` piped into ansible-runner `env/ssh_key` (Lane 2 to confirm) |
@@ -403,7 +403,7 @@ Primitive names refer to section "Proposed provider primitives". Counts are from
 | [160](https://github.com/ansible/terraform-provider-ansible/issues/160) | Custom per-host vars in `ansible_inventory` | closed | 7 / 0 | Fixed by #166 (`vars` map(string)). | **resource** `ansible_inventory` host `variables` dynamic |
 | [154](https://github.com/ansible/terraform-provider-ansible/issues/154) | Action rejects variable in playbooks | closed | 1 / 2 | `ValidateConfig` stat'd unknown values (fixed by #155). | Our `ValidateConfig` must skip unknowns (lesson) |
 | (none filed) | **Destroy-time playbooks** | – | – | Legacy `Delete` is a no-op (L728-L732). The action has no destroy trigger. | **action** with destroy-time trigger, *if Terraform 1.14 supports it* (Lane 4 Q2); otherwise a resource `ansible_lifecycle_hook` with `on_destroy` running via the same runner core |
-| (none filed) | **Run results consumable by downstream resources** | – | – | The action returns nothing; the legacy resource returns only stdout. | **data** `ansible_run` / **list** `ansible_runs` reading the ledger |
+| (none filed) | **Run results consumable by downstream resources** | – | – | The action returns nothing; the legacy resource returns only stdout. | **data** `ansible_run` / **list** `ansible_runs` reading the lineage |
 
 Issues I skimmed and judged to be support questions, packaging, or duplicates: #28, #29, #47, #65, #80, #90, #93, #95, #99, #103, #108, #118, #122, #125, #126, #127, #139, #143, #144, #148, #165.
 
@@ -412,7 +412,7 @@ Issues I skimmed and judged to be support questions, packaging, or duplicates: #
 ## What I found
 
 - The official provider is now **SDKv2 + Framework muxed on protocol 5**, with plugin-framework v1.19.0, SDKv2 v2.40.1 and plugin-go v0.31.0 ([main.go](https://github.com/ansible/terraform-provider-ansible/blob/66d5ca6172873fd6b53a7413da6d6e01fb6bd069/main.go#L19-L39), [go.mod](https://github.com/ansible/terraform-provider-ansible/blob/66d5ca6172873fd6b53a7413da6d6e01fb6bd069/go.mod), [manifest](https://github.com/ansible/terraform-provider-ansible/blob/66d5ca6172873fd6b53a7413da6d6e01fb6bd069/terraform-registry-manifest.json)).
-- It already ships an **action `ansible_playbook_run`** (v1.4.0, 2026-03-03), an **`ansible_inventory` data source**, and **ephemeral `ansible_vault`/`ansible_vault_string`** (v1.5.0, 2026-06-17) ([CHANGELOG](https://github.com/ansible/terraform-provider-ansible/blob/66d5ca6172873fd6b53a7413da6d6e01fb6bd069/CHANGELOG.rst), [releases](https://github.com/ansible/terraform-provider-ansible/releases)). Our action-plus-ephemeral thesis is not unique any more. Our differentiation is runner, EE, containers, ledger, Windows, destroy-time and structured results.
+- It already ships an **action `ansible_playbook_run`** (v1.4.0, 2026-03-03), an **`ansible_inventory` data source**, and **ephemeral `ansible_vault`/`ansible_vault_string`** (v1.5.0, 2026-06-17) ([CHANGELOG](https://github.com/ansible/terraform-provider-ansible/blob/66d5ca6172873fd6b53a7413da6d6e01fb6bd069/CHANGELOG.rst), [releases](https://github.com/ansible/terraform-provider-ansible/releases)). Our action-plus-ephemeral thesis is not unique any more. Our differentiation is runner, EE, containers, lineage, Windows, destroy-time and structured results.
 - The upstream action is `exec.CommandContext("ansible-playbook", …)`:
   - stdout is streamed as progress events at most once per second
   - no env or working directory is set
@@ -462,13 +462,13 @@ Issues I skimmed and judged to be support questions, packaging, or duplicates: #
 2. **Lane 4:** Does Terraform core impose a deadline on action `Invoke`, and can the provider declare a timeout? Can progress events carry structured data, or only `Message`? *Assumption:* no core deadline; text-only progress; we enforce our own `timeout`.
 3. **Lane 4:** Can a data source safely run during plan (check-mode drift probe) and feed `terraform_data.triggers_replace` → `action_trigger`? Are there constraints on data sources with side effects or long run times during plan? *Assumption:* allowed, but opt-in only.
 4. **Lane 4:** Can action config attributes accept ephemeral values (for example `ephemeral.ansible_vault.x.yaml`) without a write-only declaration? Upstream's action has no password-string attribute, so this is untested there. *Assumption:* yes, action config is never persisted.
-5. **Lane 4:** For list resources, what is the minimum Terraform and framework version, and can a list resource be backed by a local ledger directory rather than a remote API? *Assumption:* Terraform 1.14 / framework ≥1.17 `list` blocks work for a local backing store.
+5. **Lane 4:** For list resources, what is the minimum Terraform and framework version, and can a list resource be backed by a local lineage directory rather than a remote API? *Assumption:* Terraform 1.14 / framework ≥1.17 `list` blocks work for a local backing store.
 6. **Lane 2:** Confirm the ansible-runner `private_data_dir` layout for secrets (`env/passwords`, `env/ssh_key`, `env/extravars`, `env/envvars`, `env/settings`) and whether `env/ssh_key` supports multiple keys. That decides whether write-only secrets need any temp files.
 7. **Lane 2:** Does ansible-runner `--timeout` / `idle_timeout` apply in container (`process_isolation`) mode and in receptor mode? *Assumption:* yes for local and container; unknown for receptor.
 8. **Lane 2:** What is the cheapest bounded summary from `job_events` (the `playbook_on_stats` event) to expose in a data source without reading all events?
 9. **Lane 3:** Which typed connection blocks should `ansible_inventory` have for Windows targets (winrm vs psrp: transport, cert validation, Kerberos)? Upstream has none.
 10. **Lane 3:** Confirm that the Windows-controller path is "container target only" (Docker Desktop or WSL engine). Is there any supported native ansible-core-on-Windows story as of 2026? *Assumption:* none; `local` execution target is disabled on Windows hosts.
-11. **Lane 5:** Does marshallford's provider keep `ansible_host`/`ansible_group` type-name compatibility with cloud.terraform, and how does it surface run results (state vs ledger)? I want to avoid re-deriving their bounded-output design.
+11. **Lane 5:** Does marshallford's provider keep `ansible_host`/`ansible_group` type-name compatibility with cloud.terraform, and how does it surface run results (state vs lineage)? I want to avoid re-deriving their bounded-output design.
 12. **Lane 5:** How did marshallford solve #34 (in-memory SSH keys)? A comment in [#34](https://github.com/ansible/terraform-provider-ansible/issues/34) by marshallford says it relies on `exec.Command`.
 
 ## Proposed provider primitives from this lane
@@ -483,20 +483,20 @@ Issues I skimmed and judged to be support questions, packaging, or duplicates: #
 | `ansible_vault_string` | ephemeral | Decrypt an inline `$ANSIBLE_VAULT` string. | `content`, `password`, `vault_id`, out `plaintext` |
 | `ansible_content` | resource (or data) | Content source (local/git/galaxy/tarball), pinned and digested. | `source {type, uri, ref}`, `requirements`, computed `digest`, `path` |
 | `ansible_execution_environment` | resource | Emits an ansible-builder v3 `execution-environment.yml` plus Containerfile plus build context for the Docker provider to build. | `base_image`, `collections`, `python`, `system`, `powershell_modules` (extension), out `context_dir`, `containerfile`, `digest` |
-| `ansible_playbook_run` | action | Run a playbook via ansible-runner against an execution target. | `content`, `playbook`, `inventory`, `target {local|container|receptor}`, `image` (from Docker provider), `extra_vars` (dynamic), `secret_vars` (ephemeral-accepting), `env`, `ansible_cfg`, `limit`, `tags`, `check`, `diff`, `timeout`, `wait_for_connection`, `ledger_dir`, `run_id` |
+| `ansible_playbook_run` | action | Run a playbook via ansible-runner against an execution target. | `content`, `playbook`, `inventory`, `target {local|container|receptor}`, `image` (from Docker provider), `extra_vars` (dynamic), `secret_vars` (ephemeral-accepting), `env`, `ansible_cfg`, `limit`, `tags`, `check`, `diff`, `timeout`, `wait_for_connection`, `lineage_dir`, `run_id` |
 | `ansible_drift_check` | data | Opt-in check-mode probe at plan; output feeds triggers (#77). | same targeting as the action, out `changed_hosts`, `changed_count`, `digest` |
-| `ansible_run` | data | Bounded summary of a past run read back from the ledger/artifacts (#54, #70). | `run_id` or `ledger_dir`, out `status`, `rc`, `stats` per host, `failed_tasks` (bounded), `artifacts_path`, `command` |
-| `ansible_runs` | list | Enumerate ledger entries (genealogy) for query and import. | filters: `playbook`, `inventory`, `since`, `status` |
+| `ansible_run` | data | Bounded summary of a past run read back from the lineage/artifacts (#54, #70). | `run_id` or `lineage_dir`, out `status`, `rc`, `stats` per host, `failed_tasks` (bounded), `artifacts_path`, `command` |
+| `ansible_runs` | list | Enumerate lineage entries (genealogy) for query and import. | filters: `playbook`, `inventory`, `since`, `status` |
 | `ansible_lifecycle_hook` | resource | Fallback only if Terraform 1.14 lacks destroy-time action triggers: runs a playbook in `Delete`. | `on_destroy {playbook, …}`, shared runner config |
 
 ## Dependency order
 
-1. **Shared runner core** (Go package, not a primitive): renders `private_data_dir`, invokes ansible-runner, parses `job_events`, writes and reads the ledger. Everything below depends on it.
+1. **Shared runner core** (Go package, not a primitive): renders `private_data_dir`, invokes ansible-runner, parses `job_events`, writes and reads the lineage. Everything below depends on it.
 2. `ansible_vault`, `ansible_vault_string` (ephemeral): no dependencies. They are inputs to everything secret.
 3. `ansible_host`, `ansible_group`, then `ansible_group_membership`, then `ansible_inventory`: inventory consumes the others.
 4. `ansible_content` is independent of inventory. It is needed by the EE and by runs.
 5. `ansible_execution_environment` depends on `ansible_content` (collections and requirements). **Docker provider dependency:** its output `context_dir`/`containerfile` is consumed by the Docker provider's image build and push resource. The resulting image reference flows back into the action's `target.image`.
 6. `ansible_playbook_run` (action) depends on inventory, content, optionally ephemeral vault, and, for `target = container`, **an image built by the Docker provider** and a container runtime. The Docker provider also supplies target containers and hosts whose addresses feed `ansible_host.connection`.
-7. `ansible_run` (data) and `ansible_runs` (list) depend on the ledger written by step 6 and by the base-EE ledger plugin. The EE image itself is built by the **Docker provider**.
+7. `ansible_run` (data) and `ansible_runs` (list) depend on the lineage written by step 6 and by the base-EE lineage plugin. The EE image itself is built by the **Docker provider**.
 8. `ansible_drift_check` (data) depends on the same core as step 6, plus Lane 4's confirmation that plan-time execution is acceptable.
 9. `ansible_lifecycle_hook` (resource), only if Lane 4 says destroy-time action triggers are missing. It reuses step 1.

@@ -288,3 +288,7 @@ func Probe(ctx context.Context, host string) (EngineInfo, error) {
 	}
 	return EngineInfo{Version: v.Version, APIVersion: v.APIVersion, OS: v.Os, Arch: v.Arch}, nil
 }
+
+// Cancel STUB (build pass 2 contract roll-out): Lane C implements
+// kill-by-label (exec.LabelRootRunID).
+func (t *Target) Cancel(context.Context, string) error { return exec.ErrNotImplemented }

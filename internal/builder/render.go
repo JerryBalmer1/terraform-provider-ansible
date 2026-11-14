@@ -32,7 +32,7 @@ type RenderOptions struct {
 	// VirtualSources maps an additional_build_files src to an in-memory
 	// directory tree. A src found here is copied from the FS (as if it were a
 	// directory on disk whose contents go to dest) instead of the disk. The
-	// provider uses this for files it generates (PowerShell, ledger plugin).
+	// provider uses this for files it generates (PowerShell, lineage plugin).
 	VirtualSources map[string]fs.FS
 	// OutputFilename is Containerfile (default) or Dockerfile.
 	OutputFilename string

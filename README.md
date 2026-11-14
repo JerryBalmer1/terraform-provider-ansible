@@ -7,7 +7,7 @@ Registry address: `JerryBalmer1/ansible`. Status: **pre-release (0.1.0, build pa
 ## What it does
 
 - **Runs playbooks as actions.** `ansible_playbook_run` builds runner's private data dir in memory, streams it to `ansible-runner worker` on an execution target, and streams job events back as Terraform progress messages. A failed run becomes a diagnostic. Trigger it from `lifecycle { action_trigger { ... } }` (including `before_destroy`/`after_destroy`) or with `terraform apply -invoke=action.ansible_playbook_run.<name>`.
-- **Reads results on the next plan.** Actions cannot write state, so `data "ansible_run"` reads the run's artifacts and ledger: status, rc, per-host stats, changed and failed hosts.
+- **Reads results on the next plan.** Actions cannot write state, so `data "ansible_run"` reads the run's artifacts and lineage: status, rc, per-host stats, changed and failed hosts.
 - **Models inventory** as `ansible_host`, `ansible_group`, `ansible_group_membership` and `ansible_inventory`. The type names stay compatible with the `cloud.terraform` inventory plugin.
 - **Pins content and environments.** `ansible_content` covers local, git, Galaxy and tarball sources. `data "ansible_requirements"` covers collections, roles, Python, system and PowerShell requirements. `ansible_execution_environment` renders an ansible-builder v3 build context that the Docker provider builds.
 - **Keeps secrets out of state.** `ansible_vault`, `ansible_vault_string` and `ansible_ssh_identity` are ephemeral resources. Inside the run, secrets go to `env/passwords`, a vault password file or `env/ssh_key`, never to `env/envvars`.

@@ -20,9 +20,9 @@ PyPI: https://pypi.org/pypi/ansible-runner/json, https://pypi.org/pypi/ansible-b
 1. **ansible-runner does not run on native Windows.** `src/ansible_runner/utils/__init__.py` does `import fcntl` and `import pwd` at module top (POSIX-only stdlib modules); pyproject classifier is `Operating System :: POSIX` only; ansible-core itself states "Windows without WSL is not natively supported as a control node". Sources: https://github.com/ansible/ansible-runner/blob/devel/src/ansible_runner/utils/__init__.py, https://github.com/ansible/ansible-runner/blob/devel/pyproject.toml, https://docs.ansible.com/ansible/latest/installation_guide/intro_installation.html. Also the container wrapper calls `os.getuid()` for Docker (`--user=...`), which does not exist on Windows: https://github.com/ansible/ansible-runner/blob/devel/src/ansible_runner/config/_base.py (`wrap_args_for_containerization`).
    **Consequence (does not break the decisions, but constrains implementation):** "Windows as controller host" is only achievable if the *provider* (Go, runs natively on Windows) never needs Python ansible-runner on the host. The clean way is: **the provider implements the `transmit` and `process` halves of the runner streaming protocol in Go** (spec in §1.7, it is small) and always runs `ansible-runner worker` *inside the EE* — either as a one-shot container or via a receptor mesh. This makes "local", "container" and "receptor" execution targets the same wire protocol. A "local" target on a Windows controller would then mean "local container engine" (Docker Desktop / WSL), not a native Python process.
 
-2. **The "ledger plugin in the base EE image" only fires if ansible-runner itself runs inside the EE.** Runner plugins are loaded via `importlib_metadata.entry_points(group='ansible_runner.plugins')` in the process that imports `ansible_runner` (https://github.com/ansible/ansible-runner/blob/devel/src/ansible_runner/__init__.py). In classic `ansible-runner run --process-isolation --container-image X`, runner runs on the *host* and only `ansible-playbook` runs in the container (`podman|docker run --rm ... <image> ansible-playbook ...`, see `wrap_args_for_containerization`); the host's plugins fire, the image's do not. In `ansible-runner worker` mode inside the EE (the AWX/receptor model, and the model recommended in finding 1), the image's plugins fire. **This strongly favors the "worker-in-EE" execution model for every target.**
+2. **The "lineage plugin in the base EE image" only fires if ansible-runner itself runs inside the EE.** Runner plugins are loaded via `importlib_metadata.entry_points(group='ansible_runner.plugins')` in the process that imports `ansible_runner` (https://github.com/ansible/ansible-runner/blob/devel/src/ansible_runner/__init__.py). In classic `ansible-runner run --process-isolation --container-image X`, runner runs on the *host* and only `ansible-playbook` runs in the container (`podman|docker run --rm ... <image> ansible-playbook ...`, see `wrap_args_for_containerization`); the host's plugins fire, the image's do not. In `ansible-runner worker` mode inside the EE (the AWX/receptor model, and the model recommended in finding 1), the image's plugins fire. **This strongly favors the "worker-in-EE" execution model for every target.**
 
-3. **Plugins have only two hooks: `status_handler(runner_config, status_data)` and `event_handler(runner_config, event_data)`.** There is no plugin `artifacts_handler` (that is a Python-API callback, not a plugin hook). See `Runner.event_callback` / `Runner.status_callback` (https://github.com/ansible/ansible-runner/blob/devel/src/ansible_runner/runner.py) and `docs/external_interface.rst` (https://github.com/ansible/ansible-runner/blob/devel/docs/external_interface.rst). The task brief's "artifacts_handler" plugin hook does not exist; the ledger plugin must write its output into `runner_config.artifact_dir` from `status_handler` on the terminal status — that file then rides back in the artifacts zip (ordering proven in §1.6).
+3. **Plugins have only two hooks: `status_handler(runner_config, status_data)` and `event_handler(runner_config, event_data)`.** There is no plugin `artifacts_handler` (that is a Python-API callback, not a plugin hook). See `Runner.event_callback` / `Runner.status_callback` (https://github.com/ansible/ansible-runner/blob/devel/src/ansible_runner/runner.py) and `docs/external_interface.rst` (https://github.com/ansible/ansible-runner/blob/devel/docs/external_interface.rst). The task brief's "artifacts_handler" plugin hook does not exist; the lineage plugin must write its output into `runner_config.artifact_dir` from `status_handler` on the terminal status — that file then rides back in the artifacts zip (ordering proven in §1.6).
 
 4. **Secrets leak surface:** the `starting` status message includes `command`, `env`, `cwd` (runner.py `status_callback`), and the `artifacts/<ident>/command` file contains `{"command","cwd","env"}`; containerized runs also write `artifacts/<ident>/env.list` with every env var as `K=V`. Source: https://github.com/ansible/ansible-runner/blob/devel/src/ansible_runner/runner.py. **Do not pass Vault-ephemeral secrets via `envvars`.** Prefer `env/passwords` / vault password file in `env/` or (better) a FIFO; and set `suppress_env_files`. This matters for the "Vault is an EPHEMERAL" decision.
 
@@ -149,19 +149,19 @@ Loaded at `import ansible_runner`: `plugins = {ep.name: ep.load() for ep in entr
 
 Ordering inside `Runner.run()` (runner.py): final `status_callback(...)` (plugins called) → write `status` and `rc` files → `artifacts_handler(artifact_dir)` (in worker mode this zips and streams the artifact dir) → `finished_callback`. Therefore a file written into `runner_config.artifact_dir` from the plugin's `status_handler` on a terminal status **is included in the streamed artifacts**. In `process` mode the plugin also fires, but `runner_config` is a `MockConfig` (only `settings, command, cwd, env`; no `artifact_dir`) — the plugin must guard (`getattr(runner_config, "artifact_dir", None)`).
 
-Minimal ledger plugin (illustrative only; lives in the base EE image, not in this repo):
+Minimal lineage plugin (illustrative only; lives in the base EE image, not in this repo):
 
 ```toml
-# pyproject.toml of package "tf_ledger"
+# pyproject.toml of package "tf_lineage"
 [project]
-name = "tf-ledger"
+name = "tf-lineage"
 version = "0.1.0"
 [project.entry-points."ansible_runner.plugins"]
-tf_ledger = "tf_ledger"
+tf_lineage = "tf_lineage"
 ```
 
 ```python
-# tf_ledger/__init__.py
+# tf_lineage/__init__.py
 import json, os
 _events = []
 TERMINAL = {"successful", "failed", "timeout", "canceled", "error"}
@@ -175,7 +175,7 @@ def event_handler(runner_config, event_data):
 def status_handler(runner_config, status_data):
     art = getattr(runner_config, "artifact_dir", None)
     if art and status_data.get("status") in TERMINAL:
-        with open(os.path.join(art, "tf_ledger.json"), "w") as f:
+        with open(os.path.join(art, "tf_lineage.json"), "w") as f:
             json.dump({"runner_ident": status_data.get("runner_ident"),
                        "status": status_data["status"], "events": _events}, f)
 ```
@@ -424,10 +424,10 @@ ansible-rulebook is a long-running event loop requiring JDK >= 17 and `drools_jp
 
 | Primitive | Kind | Purpose | Key attributes |
 |---|---|---|---|
-| `ansible_execution_environment` | resource | Validates an EE definition (builder v3 + provider extensions like `x_powershell`) and renders Containerfile + build context to a directory/tarball for the Docker provider. No building. | `base_image`, `ansible_core`, `ansible_runner`, `galaxy` (collections/roles), `python[]`, `system[]`, `python_interpreter`, `exclude{}`, `additional_build_files[]`, `additional_build_steps{prepend_*/append_*}`, `options{}`, `build_arg_defaults{}`, `powershell{version, repository, modules[]}`, `include_receptor` (bool), `include_ledger_plugin` (bool); computed `context_path`, `containerfile_sha256`, `context_sha256`, `definition_yaml` |
+| `ansible_execution_environment` | resource | Validates an EE definition (builder v3 + provider extensions like `x_powershell`) and renders Containerfile + build context to a directory/tarball for the Docker provider. No building. | `base_image`, `ansible_core`, `ansible_runner`, `galaxy` (collections/roles), `python[]`, `system[]`, `python_interpreter`, `exclude{}`, `additional_build_files[]`, `additional_build_steps{prepend_*/append_*}`, `options{}`, `build_arg_defaults{}`, `powershell{version, repository, modules[]}`, `include_receptor` (bool), `include_lineage_plugin` (bool); computed `context_path`, `containerfile_sha256`, `context_sha256`, `definition_yaml` |
 | `ansible_execution_environment_definition` | data | Pure render (no files) of the builder YAML/Containerfile text for review/diff. | same inputs; computed `execution_environment_yaml`, `containerfile` |
-| `ansible_runner_job` (name TBD w/ Lane 4) | action | Builds a private-data-dir in memory, emits transmit stream, runs `ansible-runner worker` on the chosen execution target, consumes the worker stream, persists artifacts locally. | `content_source{local|git|galaxy|tarball}`, `playbook`, `inventory` (ref to inventory resources), `extravars` (dynamic), `envvars` (non-secret only), `secrets` (ephemeral input → env/passwords / vault-pass), `limit`, `tags`, `skip_tags`, `forks`, `verbosity`, `check_mode`, `diff`, `timeouts{idle,job}`, `target{local_container{image, engine_host, volumes} | receptor{endpoint, node, worktype, tls, sign}}`, `artifacts_dir`, `keepalive_seconds`; outputs: `status`, `rc`, `stats{ok,changed,failures,dark,skipped,rescued,ignored per host}`, `artifact_data` (set_stats), `ledger` |
-| `ansible_runner_artifacts` | data | Reads an artifacts dir (or `ident`) back into typed values (status, rc, stats, ledger, filtered events) — bridges action results into plan-time values. | `artifacts_dir`, `ident`; computed `status`, `rc`, `stats`, `artifact_data`, `ledger_json`, `failed_hosts[]`, `changed_hosts[]`, `events` (filtered by `event_types[]`, `hosts[]`) |
+| `ansible_runner_job` (name TBD w/ Lane 4) | action | Builds a private-data-dir in memory, emits transmit stream, runs `ansible-runner worker` on the chosen execution target, consumes the worker stream, persists artifacts locally. | `content_source{local|git|galaxy|tarball}`, `playbook`, `inventory` (ref to inventory resources), `extravars` (dynamic), `envvars` (non-secret only), `secrets` (ephemeral input → env/passwords / vault-pass), `limit`, `tags`, `skip_tags`, `forks`, `verbosity`, `check_mode`, `diff`, `timeouts{idle,job}`, `target{local_container{image, engine_host, volumes} | receptor{endpoint, node, worktype, tls, sign}}`, `artifacts_dir`, `keepalive_seconds`; outputs: `status`, `rc`, `stats{ok,changed,failures,dark,skipped,rescued,ignored per host}`, `artifact_data` (set_stats), `lineage` |
+| `ansible_runner_artifacts` | data | Reads an artifacts dir (or `ident`) back into typed values (status, rc, stats, lineage, filtered events) — bridges action results into plan-time values. | `artifacts_dir`, `ident`; computed `status`, `rc`, `stats`, `artifact_data`, `lineage_json`, `failed_hosts[]`, `changed_hosts[]`, `events` (filtered by `event_types[]`, `hosts[]`) |
 | `ansible_receptor_node_config` | data | Renders receptor v1 YAML for control/worker roles so the Docker provider can mount it (describe only; Docker builds/runs). | `role` (control/worker), `node_id`, `datadir`, `listeners[]`, `peers[]`, `control_service{tcplisten,tls}`, `tls_servers[]`, `tls_clients[]`, `work_commands[]` (default ansible-runner worker), `work_signing{}`, `work_verification{}`; computed `config_yaml` |
 | `ansible_receptor_mesh` | data | Probes a running mesh via control service (`status`), returns node IDs, work types, and `--worker-info` capacity. | `endpoint`, `tls{ca,cert,key}`; computed `nodes[]{id, worktypes[], capacity}` |
 | `ansible_receptor_work_units` | list (or data) | Enumerates/cleans work units (`work list`, release) for drift and orphan cleanup. | `endpoint`, `tls`, `node`; per item `unit_id, state, work_type, remote_node, stdout_size` |
@@ -448,4 +448,4 @@ ansible-rulebook is a long-running event loop requiring JDK >= 17 and `drools_jp
 8. `ansible_runner_artifacts` (data) — depends on an action run having produced artifacts (next plan/refresh reads them).
 9. `ansible_receptor_work_units` (list) — depends on the mesh; used for cleanup/drift, last.
 
-Docker-provider dependencies: step 1's output → Docker build; step 2 output (image digest, mesh endpoint, TLS material) → steps 6–7. The ledger plugin and receptor binary must be in the base EE before step 7 if `ledger` output is required.
+Docker-provider dependencies: step 1's output → Docker build; step 2 output (image digest, mesh endpoint, TLS material) → steps 6–7. The lineage plugin and receptor binary must be in the base EE before step 7 if `lineage` output is required.

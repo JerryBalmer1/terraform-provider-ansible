@@ -47,7 +47,7 @@ type runDeps struct {
 	newTarget func(t runTargetConfig) (exec.Target, error)
 	// probeEngine pings a Docker Engine (ansible_controller_runtime).
 	probeEngine func(ctx context.Context, host string) (container.EngineInfo, error)
-	// localPlugin reports whether the local ansible-runner has the ledger
+	// localPlugin reports whether the local ansible-runner has the lineage
 	// plugin.
 	localPlugin func(ctx context.Context, runnerPath string) (bool, error)
 	goos        string
@@ -59,7 +59,7 @@ var runDependencies = runDeps{
 	newTarget:   runNewTarget,
 	probeEngine: container.Probe,
 	localPlugin: func(ctx context.Context, runnerPath string) (bool, error) {
-		return (&local.Target{RunnerPath: runnerPath}).LedgerPluginInstalled(ctx)
+		return (&local.Target{RunnerPath: runnerPath}).LineagePluginInstalled(ctx)
 	},
 	goos: runtime.GOOS,
 }

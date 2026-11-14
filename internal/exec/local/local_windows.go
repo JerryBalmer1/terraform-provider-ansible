@@ -17,7 +17,7 @@ func (t *Target) Run(context.Context, io.Reader, io.Writer, exec.RunOpts) (int, 
 	return -1, fmt.Errorf("local target on Windows: %w (ansible-runner is POSIX-only; use the container target)", exec.ErrUnsupported)
 }
 
-// LedgerPluginInstalled always fails on Windows.
-func (t *Target) LedgerPluginInstalled(context.Context) (bool, error) {
+// LineagePluginInstalled always fails on Windows.
+func (t *Target) LineagePluginInstalled(context.Context) (bool, error) {
 	return false, exec.ErrUnsupported
 }

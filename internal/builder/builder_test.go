@@ -242,18 +242,18 @@ func TestVirtualSourcesAndHash(t *testing.T) {
 			AnsibleRunner: &PipPackage{PackagePip: "ansible-runner==2.4.1"},
 			Python:        RequirementText("requests==2.32.3\n"),
 		},
-		AdditionalBuildFiles: []BuildFile{{Src: "virtual-plugin", Dest: "ledger_plugin"}},
+		AdditionalBuildFiles: []BuildFile{{Src: "virtual-plugin", Dest: "lineage_plugin"}},
 		AdditionalBuildSteps: map[string]Steps{"append_final": StepsList("RUN echo hi")},
 	}
 	vfs := fstest.MapFS{
-		"pyproject.toml":        {Data: []byte("[project]\nname='x'\n")},
-		"tf_ledger/__init__.py": {Data: []byte("")},
+		"pyproject.toml":         {Data: []byte("[project]\nname='x'\n")},
+		"tf_lineage/__init__.py": {Data: []byte("")},
 	}
 	ctx, err := Render(def, RenderOptions{VirtualSources: map[string]fs.FS{"virtual-plugin": vfs}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, p := range []string{"_build/ledger_plugin/pyproject.toml", "_build/ledger_plugin/tf_ledger/__init__.py", "_build/requirements.txt", "Containerfile"} {
+	for _, p := range []string{"_build/lineage_plugin/pyproject.toml", "_build/lineage_plugin/tf_lineage/__init__.py", "_build/requirements.txt", "Containerfile"} {
 		if _, ok := ctx.Files[p]; !ok {
 			t.Errorf("missing %s in %v", p, ctx.Paths())
 		}

@@ -19,7 +19,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-testing/tfversion"
 
 	"github.com/JerryBalmer1/terraform-provider-ansible/internal/exec"
-	"github.com/JerryBalmer1/terraform-provider-ansible/internal/ledger"
+	"github.com/JerryBalmer1/terraform-provider-ansible/internal/lineage"
 	"github.com/JerryBalmer1/terraform-provider-ansible/internal/runner/datadir"
 	"github.com/JerryBalmer1/terraform-provider-ansible/internal/runner/stream"
 )
@@ -168,13 +168,13 @@ func checkSuccessRun(rec *fakeRecorder, secret, dir string) error {
 	}
 	stdout, _ := os.ReadFile(filepath.Join(dir, "stdout"))
 	check(strings.Contains(string(stdout), runSecretMask), "stdout not masked: %q", stdout)
-	evs, err := ledger.ReadRawEvents(dir)
+	evs, err := lineage.ReadRawEvents(dir)
 	check(err == nil && len(evs) > 5, "events %d %v", len(evs), err)
 	for _, e := range evs {
 		check(!strings.Contains(string(e), secret), "secret left in job event")
 	}
-	l, x, err := ledger.ReadExtra(dir)
-	check(err == nil && l.Status == "successful" && x.Source == ledger.SourceArtifacts, "ledger %+v %v", l, err)
+	l, x, err := lineage.ReadExtra(dir)
+	check(err == nil && l.Status == "successful" && x.Source == lineage.SourceArtifacts, "lineage %+v %v", l, err)
 	return errors.Join(errs...)
 }
 
@@ -317,12 +317,12 @@ func TestPlaybookRunActionRealCodec(t *testing.T) {
 	resource.UnitTest(t, runTestCase(resource.TestStep{
 		Config: playbookRunConfig(body),
 		Check: func(_ *terraform.State) error {
-			l, x, err := ledger.ReadExtra(filepath.Join(artifacts, "real-1"))
+			l, x, err := lineage.ReadExtra(filepath.Join(artifacts, "real-1"))
 			if err != nil {
 				return err
 			}
-			if l.Status != "successful" || x.Source != ledger.SourcePlugin || l.RunID != "ok-run" {
-				return fmt.Errorf("ledger %+v %+v", l, x)
+			if l.Status != "successful" || x.Source != lineage.SourcePlugin || l.RunID != "ok-run" {
+				return fmt.Errorf("lineage %+v %+v", l, x)
 			}
 			return nil
 		},
@@ -369,13 +369,13 @@ func TestPlaybookRunExecuteProgress(t *testing.T) {
 	if !strings.Contains(d.Detail(), "failed: [h2] TASK [fail on h2]: boom on h2") || strings.Contains(d.Detail(), secret) {
 		t.Fatalf("detail: %s", d.Detail())
 	}
-	// No ledger plugin in the fake run: a warning, not an error.
+	// No lineage plugin in the fake run: a warning, not an error.
 	var warned bool
 	for _, w := range resp.Diagnostics.Warnings() {
-		warned = warned || w.Summary() == "Run ledger unavailable"
+		warned = warned || w.Summary() == "Run lineage unavailable"
 	}
 	if !warned {
-		t.Fatal("missing ledger warning")
+		t.Fatal("missing lineage warning")
 	}
 }
 

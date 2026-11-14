@@ -14,11 +14,11 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/itchyny/gojq"
 
-	"github.com/JerryBalmer1/terraform-provider-ansible/internal/ledger"
+	"github.com/JerryBalmer1/terraform-provider-ansible/internal/lineage"
 )
 
 // runDataSource is ansible_run: a bounded read-back of a past run from the
-// ledger and artifacts on the controller.
+// lineage and artifacts on the controller.
 type runDataSource struct{}
 
 var (
@@ -49,12 +49,12 @@ type runDataSourceModel struct {
 	Playbook         types.String `tfsdk:"playbook"`
 	Started          types.String `tfsdk:"started"`
 	Finished         types.String `tfsdk:"finished"`
-	LedgerSource     types.String `tfsdk:"ledger_source"`
+	LineageSource    types.String `tfsdk:"lineage_source"`
 	Stats            types.Map    `tfsdk:"stats"`
 	ChangedHosts     types.List   `tfsdk:"changed_hosts"`
 	FailedHosts      types.List   `tfsdk:"failed_hosts"`
 	UnreachableHosts types.List   `tfsdk:"unreachable_hosts"`
-	Ledger           types.String `tfsdk:"ledger"`
+	Lineage          types.String `tfsdk:"lineage"`
 	ArtifactData     types.String `tfsdk:"artifact_data"`
 	QueryResult      types.String `tfsdk:"query_result"`
 }
@@ -66,11 +66,11 @@ func (d *runDataSource) Metadata(_ context.Context, req datasource.MetadataReque
 func (d *runDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, resp *datasource.SchemaResponse) {
 	resp.Schema = schema.Schema{
 		MarkdownDescription: "Reads back a past `ansible_playbook_run` from its artifacts on this controller: status, rc, " +
-			"per-host stats and host lists from the run ledger (`ledger.json`, written by the provider's runner plugin). " +
-			"Without a ledger it rebuilds the same fields from runner's `status` and `rc` files and `job_events`.\n\n" +
+			"per-host stats and host lists from the run lineage record (`lineage.json`, written by the provider's runner plugin). " +
+			"Without a lineage record it rebuilds the same fields from runner's `status` and `rc` files and `job_events`.\n\n" +
 			"Data sources read during plan, before actions run, so this shows the run from the **previous** apply. " +
 			"A run that does not exist yet is not an error: `found` is false and the other outputs are null.\n\n" +
-			"Outputs derived from event content (`ledger`, `artifact_data`, `query_result`) are sensitive, because tasks can " +
+			"Outputs derived from event content (`lineage`, `artifact_data`, `query_result`) are sensitive, because tasks can " +
 			"put secrets in messages and `set_stats`. Wrap them in `nonsensitive()` when you know they are safe.",
 		Attributes: map[string]schema.Attribute{
 			"run_id": schema.StringAttribute{
@@ -89,14 +89,14 @@ func (d *runDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, re
 					"`query_result` is a JSON array of every value the program emits. Example: " +
 					"`[.[] | select(.event == \"runner_on_ok\") | .event_data.host] | unique`.",
 			},
-			"found":         schema.BoolAttribute{Computed: true, MarkdownDescription: "Whether the run's artifacts exist."},
-			"dir":           schema.StringAttribute{Computed: true, MarkdownDescription: "The run directory that was read."},
-			"status":        schema.StringAttribute{Computed: true, MarkdownDescription: "`successful`, `failed`, `timeout`, `canceled` or `error`."},
-			"rc":            schema.Int64Attribute{Computed: true, MarkdownDescription: "ansible-playbook exit code (254 on timeout or cancel)."},
-			"playbook":      schema.StringAttribute{Computed: true, MarkdownDescription: "Playbook path relative to the project."},
-			"started":       schema.StringAttribute{Computed: true, MarkdownDescription: "Start time (RFC 3339)."},
-			"finished":      schema.StringAttribute{Computed: true, MarkdownDescription: "End time (RFC 3339)."},
-			"ledger_source": schema.StringAttribute{Computed: true, MarkdownDescription: "`plugin` (ledger.json) or `artifacts` (rebuilt)."},
+			"found":          schema.BoolAttribute{Computed: true, MarkdownDescription: "Whether the run's artifacts exist."},
+			"dir":            schema.StringAttribute{Computed: true, MarkdownDescription: "The run directory that was read."},
+			"status":         schema.StringAttribute{Computed: true, MarkdownDescription: "`successful`, `failed`, `timeout`, `canceled` or `error`."},
+			"rc":             schema.Int64Attribute{Computed: true, MarkdownDescription: "ansible-playbook exit code (254 on timeout or cancel)."},
+			"playbook":       schema.StringAttribute{Computed: true, MarkdownDescription: "Playbook path relative to the project."},
+			"started":        schema.StringAttribute{Computed: true, MarkdownDescription: "Start time (RFC 3339)."},
+			"finished":       schema.StringAttribute{Computed: true, MarkdownDescription: "End time (RFC 3339)."},
+			"lineage_source": schema.StringAttribute{Computed: true, MarkdownDescription: "`plugin` (lineage.json) or `artifacts` (rebuilt)."},
 			"stats": schema.MapAttribute{
 				Computed: true, ElementType: runStatsType,
 				MarkdownDescription: "Per-host counts from the play recap: `ok`, `changed`, `failures`, `unreachable`, `skipped`, `rescued`, `ignored`.",
@@ -104,9 +104,9 @@ func (d *runDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, re
 			"changed_hosts":     schema.ListAttribute{Computed: true, ElementType: types.StringType, MarkdownDescription: "Hosts with at least one change."},
 			"failed_hosts":      schema.ListAttribute{Computed: true, ElementType: types.StringType, MarkdownDescription: "Hosts with at least one failed task."},
 			"unreachable_hosts": schema.ListAttribute{Computed: true, ElementType: types.StringType, MarkdownDescription: "Hosts that were unreachable."},
-			"ledger": schema.StringAttribute{
+			"lineage": schema.StringAttribute{
 				Computed: true, Sensitive: true,
-				MarkdownDescription: "The whole ledger as JSON, including `failed_tasks` (host, task, bounded message). Sensitive.",
+				MarkdownDescription: "The whole lineage as JSON, including `failed_tasks` (host, task, bounded message). Sensitive.",
 			},
 			"artifact_data": schema.StringAttribute{
 				Computed: true, Sensitive: true,
@@ -154,13 +154,13 @@ func (d *runDataSource) Read(ctx context.Context, req datasource.ReadRequest, re
 	strList := types.ListNull(types.StringType)
 	m.Dir = types.StringValue(dir)
 	m.Found = types.BoolValue(false)
-	m.Status, m.Playbook, m.Started, m.Finished, m.LedgerSource = types.StringNull(), types.StringNull(), types.StringNull(), types.StringNull(), types.StringNull()
+	m.Status, m.Playbook, m.Started, m.Finished, m.LineageSource = types.StringNull(), types.StringNull(), types.StringNull(), types.StringNull(), types.StringNull()
 	m.RC = types.Int64Null()
 	m.Stats = types.MapNull(runStatsType)
 	m.ChangedHosts, m.FailedHosts, m.UnreachableHosts = strList, strList, strList
-	m.Ledger, m.ArtifactData, m.QueryResult = types.StringNull(), types.StringNull(), types.StringNull()
+	m.Lineage, m.ArtifactData, m.QueryResult = types.StringNull(), types.StringNull(), types.StringNull()
 
-	l, x, err := ledger.ReadExtra(dir)
+	l, x, err := lineage.ReadExtra(dir)
 	if errors.Is(err, fs.ErrNotExist) {
 		resp.Diagnostics.Append(resp.State.Set(ctx, &m)...)
 		return
@@ -177,12 +177,12 @@ func (d *runDataSource) Read(ctx context.Context, req datasource.ReadRequest, re
 	m.Playbook = types.StringValue(l.Playbook)
 	m.Started = types.StringValue(l.Started)
 	m.Finished = types.StringValue(l.Finished)
-	m.LedgerSource = types.StringValue(x.Source)
+	m.LineageSource = types.StringValue(x.Source)
 
 	stats := map[string]attr.Value{}
 	for host, c := range l.Stats {
 		vals := map[string]attr.Value{}
-		for _, k := range ledger.Counters {
+		for _, k := range lineage.Counters {
 			vals[k] = types.Int64Value(int64(c[k]))
 		}
 		obj, diags := types.ObjectValue(runStatsType.AttrTypes, vals)
@@ -197,7 +197,7 @@ func (d *runDataSource) Read(ctx context.Context, req datasource.ReadRequest, re
 	m.UnreachableHosts = runStringList(x.UnreachableHosts)
 
 	full := map[string]any{
-		"ledger_version":    x.LedgerVersion,
+		"lineage_version":   x.LineageVersion,
 		"source":            x.Source,
 		"run_id":            l.RunID,
 		"ident":             l.Ident,
@@ -214,7 +214,7 @@ func (d *runDataSource) Read(ctx context.Context, req datasource.ReadRequest, re
 		"artifact_data":     x.ArtifactData,
 	}
 	b, _ := json.Marshal(full)
-	m.Ledger = types.StringValue(string(b))
+	m.Lineage = types.StringValue(string(b))
 	ad, _ := json.Marshal(x.ArtifactData)
 	m.ArtifactData = types.StringValue(string(ad))
 
@@ -247,7 +247,7 @@ func runQuery(ctx context.Context, program, dir string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	raw, err := ledger.ReadRawEvents(dir)
+	raw, err := lineage.ReadRawEvents(dir)
 	if err != nil {
 		return "", err
 	}

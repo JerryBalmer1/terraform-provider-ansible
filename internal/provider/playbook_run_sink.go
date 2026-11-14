@@ -7,7 +7,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/JerryBalmer1/terraform-provider-ansible/internal/ledger"
+	"github.com/JerryBalmer1/terraform-provider-ansible/internal/lineage"
 	"github.com/JerryBalmer1/terraform-provider-ansible/internal/runner/events"
 )
 
@@ -101,7 +101,7 @@ func (s *playbookRunSink) addFailure(ed runEventData, unreachable bool) {
 		return
 	}
 	task := runFirstNonEmpty(ed.Task, s.lastTask)
-	s.failures = append(s.failures, runFailure{Host: ed.Host, Task: task, Msg: ledger.FailureMsg(ed.Res), Unreachable: unreachable})
+	s.failures = append(s.failures, runFailure{Host: ed.Host, Task: task, Msg: lineage.FailureMsg(ed.Res), Unreachable: unreachable})
 }
 
 func (s *playbookRunSink) Status(st events.Status) error {
@@ -113,7 +113,7 @@ func (s *playbookRunSink) Status(st events.Status) error {
 			JobExplanation string `json:"job_explanation"`
 		}
 		_ = json.Unmarshal(st.Raw, &m)
-		s.explanation = ledger.Bound(m.JobExplanation)
+		s.explanation = lineage.Bound(m.JobExplanation)
 	}
 	return nil
 }

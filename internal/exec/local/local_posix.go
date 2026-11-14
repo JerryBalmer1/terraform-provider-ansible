@@ -95,11 +95,11 @@ func exitResult(cmd *osexec.Cmd, err error, stderr *exec.TailBuffer) (int, error
 	return -1, fmt.Errorf("local target: %w", err)
 }
 
-// LedgerPluginInstalled reports whether the Python environment behind
-// ansible-runner has the ledger plugin's entry point. It finds the
+// LineagePluginInstalled reports whether the Python environment behind
+// ansible-runner has the lineage plugin's entry point. It finds the
 // interpreter from the ansible-runner script's shebang line. An error means
 // the check itself could not run (for example ansible-runner is not on PATH).
-func (t *Target) LedgerPluginInstalled(ctx context.Context) (bool, error) {
+func (t *Target) LineagePluginInstalled(ctx context.Context) (bool, error) {
 	path, err := osexec.LookPath(t.runner())
 	if err != nil {
 		return false, err
@@ -123,7 +123,7 @@ sys.exit(0 if any(e.name == "` + PluginEntryPoint + `" for e in eps) else 3)`
 	if errors.As(err, &ee) && ee.ExitCode() == 3 {
 		return false, nil
 	}
-	return false, fmt.Errorf("checking for the ledger plugin with %s: %w", interp[0], err)
+	return false, fmt.Errorf("checking for the lineage plugin with %s: %w", interp[0], err)
 }
 
 func shebang(path string) ([]string, error) {

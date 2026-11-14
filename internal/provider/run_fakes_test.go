@@ -140,6 +140,9 @@ type fakeTarget struct {
 	err    error
 }
 
+// Cancel records nothing yet; Lane C (pass 2) extends the fake.
+func (f *fakeTarget) Cancel(context.Context, string) error { return nil }
+
 func (f *fakeTarget) Run(_ context.Context, stdin io.Reader, stdout io.Writer, opts exec.RunOpts) (int, error) {
 	if _, err := io.Copy(io.Discard, stdin); err != nil {
 		return -1, err

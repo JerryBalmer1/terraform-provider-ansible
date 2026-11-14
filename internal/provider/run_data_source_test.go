@@ -15,11 +15,11 @@ import (
 	"github.com/JerryBalmer1/terraform-provider-ansible/internal/exec/container"
 )
 
-// copyRunFixture copies ../ledger/testdata/<name> (real runner artifacts) to
+// copyRunFixture copies ../lineage/testdata/<name> (real runner artifacts) to
 // <root>/<runID>.
 func copyRunFixture(t *testing.T, name, root, runID string) {
 	t.Helper()
-	src := filepath.Join("..", "ledger", "testdata", name)
+	src := filepath.Join("..", "lineage", "testdata", name)
 	dst := filepath.Join(root, runID)
 	err := filepath.WalkDir(src, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -40,7 +40,7 @@ func copyRunFixture(t *testing.T, name, root, runID string) {
 	}
 }
 
-func TestRunDataSourceFromLedger(t *testing.T) {
+func TestRunDataSourceFromLineage(t *testing.T) {
 	root := t.TempDir()
 	copyRunFixture(t, "failed", root, "web-1")
 	cfg := fmt.Sprintf(`
@@ -57,7 +57,7 @@ data "ansible_run" "r" {
 			resource.TestCheckResourceAttr("data.ansible_run.r", "status", "failed"),
 			resource.TestCheckResourceAttr("data.ansible_run.r", "rc", "2"),
 			resource.TestCheckResourceAttr("data.ansible_run.r", "playbook", "site.yml"),
-			resource.TestCheckResourceAttr("data.ansible_run.r", "ledger_source", "plugin"),
+			resource.TestCheckResourceAttr("data.ansible_run.r", "lineage_source", "plugin"),
 			resource.TestCheckResourceAttr("data.ansible_run.r", "failed_hosts.#", "1"),
 			resource.TestCheckResourceAttr("data.ansible_run.r", "failed_hosts.0", "h2"),
 			resource.TestCheckResourceAttr("data.ansible_run.r", "changed_hosts.#", "2"),
@@ -66,8 +66,8 @@ data "ansible_run" "r" {
 			resource.TestCheckResourceAttr("data.ansible_run.r", "stats.h1.ok", "3"),
 			resource.TestCheckResourceAttr("data.ansible_run.r", "artifact_data", `{"answer":84}`),
 			resource.TestCheckResourceAttr("data.ansible_run.r", "query_result", `[["h2"]]`),
-			resource.TestMatchResourceAttr("data.ansible_run.r", "ledger", regexp.MustCompile(`"run_id":"my-run".*`)),
-			resource.TestMatchResourceAttr("data.ansible_run.r", "ledger", regexp.MustCompile(`"msg":"boom on h2"`)),
+			resource.TestMatchResourceAttr("data.ansible_run.r", "lineage", regexp.MustCompile(`"run_id":"my-run".*`)),
+			resource.TestMatchResourceAttr("data.ansible_run.r", "lineage", regexp.MustCompile(`"msg":"boom on h2"`)),
 		),
 	}))
 }
@@ -75,7 +75,7 @@ data "ansible_run" "r" {
 func TestRunDataSourceFallbackAndDirOnly(t *testing.T) {
 	root := t.TempDir()
 	copyRunFixture(t, "ok", root, "run2")
-	if err := os.Remove(filepath.Join(root, "run2", "ledger.json")); err != nil {
+	if err := os.Remove(filepath.Join(root, "run2", "lineage.json")); err != nil {
 		t.Fatal(err)
 	}
 	cfg := fmt.Sprintf(`
@@ -89,7 +89,7 @@ data "ansible_run" "r" {
 			resource.TestCheckResourceAttr("data.ansible_run.r", "found", "true"),
 			resource.TestCheckResourceAttr("data.ansible_run.r", "status", "successful"),
 			resource.TestCheckResourceAttr("data.ansible_run.r", "rc", "0"),
-			resource.TestCheckResourceAttr("data.ansible_run.r", "ledger_source", "artifacts"),
+			resource.TestCheckResourceAttr("data.ansible_run.r", "lineage_source", "artifacts"),
 			resource.TestCheckResourceAttr("data.ansible_run.r", "stats.h1.changed", "1"),
 			resource.TestCheckNoResourceAttr("data.ansible_run.r", "query_result"),
 		),

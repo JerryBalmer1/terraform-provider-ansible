@@ -30,7 +30,7 @@ When writing, reviewing or explaining Terraform configuration that uses this pro
 - [`ansible_controller_runtime`](../../../docs/data-sources/controller_runtime.md): Checks whether this controller can run playbooks on an execution target, without running anything.
 - [`ansible_inventory`](../../../docs/data-sources/inventory.md): Reads a static Ansible inventory, from a file (source), inline text (content), or group blocks (the ansible/ansible v1.5.0 form), and exposes it as structured hosts and groups plus a json rendering.
 - [`ansible_requirements`](../../../docs/data-sources/requirements.md): Normalises Ansible collection, role, Python, system (bindep) and PowerShell requirements into canonical files and a content hash.
-- [`ansible_run`](../../../docs/data-sources/run.md): Reads back a past ansible_playbook_run from its artifacts on this controller: status, rc, per-host stats and host lists from the run ledger (ledger.json, written by the provider's runner plugin).
+- [`ansible_run`](../../../docs/data-sources/run.md): Reads back a past ansible_playbook_run from its artifacts on this controller: status, rc, per-host stats and host lists from the run lineage record (lineage.json, written by the provider's runner plugin).
 
 ## Ephemeral resources
 

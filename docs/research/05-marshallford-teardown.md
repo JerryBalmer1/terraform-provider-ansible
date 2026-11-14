@@ -311,7 +311,7 @@ Private state holds only `runs`.
 **Deliberately left out of state:** the playbook artifact, stdout (except on error diagnostics),
 logs and the run directory. All of these are deleted after the run.
 
-**Not stored at all:** any run ledger or history. `Read` is a no-op.
+**Not stored at all:** any run lineage or history. `Read` is a no-op.
 
 The maintainer has said the sensitive and write-only gap is being addressed in a "v1 rewrite"
 ([#116 comment](https://github.com/marshallford/terraform-provider-ansible/issues/116#issuecomment-6128023309)).
@@ -396,17 +396,17 @@ provider.
 
 | marshallford attribute / behaviour | Verdict | Our equivalent / reason |
 |---|---|---|
-| `ansible_navigator_run` **resource** | **Redo** as action plus a ledger read-back | Runs are actions. Persistent "what ran" comes from the ledger data source, not resource state. |
+| `ansible_navigator_run` **resource** | **Redo** as action plus a lineage record read-back | Runs are actions. Persistent "what ran" comes from the lineage data source, not resource state. |
 | `ansible_navigator_run` **data source** (runs at plan) | **Drop** | Running playbooks during plan is a footgun: side effects plus slow plans. Lane 4 should confirm the alternative. |
 | `ansible_navigator_run` **ephemeral** | **Redo** as `ansible_playbook_query` ephemeral | Keep the "gather secret facts without state" use case, with all results sensitive. |
-| `ansible_navigator_run` **action** | **Redo** | Ours streams job_events as progress, selects a target (local/container/receptor), and writes the ledger. |
+| `ansible_navigator_run` **action** | **Redo** | Ours streams job_events as progress, selects a target (local/container/receptor), and writes the lineage. |
 | `playbook` (inline YAML) | **Take**, but as one content-source option | Ours also accepts `content = { local / git / galaxy / tarball }` plus `playbook_path`. Inline stays for small cases. |
 | `inventory` (string) | **Redo** | Reference `ansible_inventory` resource output (typed), with raw string allowed as an escape hatch. |
 | `working_directory` | **Redo** | Becomes the content source `local` root, staged into the private_data_dir `project/`. |
 | `ansible_navigator_binary` | **Drop** | We don't use navigator. |
 | `execution_environment.enabled=false` (host mode) | **Redo** as `target = "local"` | Unix hosts only. Must be refused on a Windows controller (section 4). |
 | `execution_environment.container_engine` | **Redo** | Docker Engine API only, plus receptor for remote. Podman only through its Docker-compatible socket; I have not verified that this is acceptable (Lane 2). |
-| `execution_environment.image` | **Take** (concept) | Input should be an image **digest** output by the Docker provider, not a tag string. Drop the default `community-ansible-dev-tools` image: our base EE carries the ledger plugin. |
+| `execution_environment.image` | **Take** (concept) | Input should be an image **digest** output by the Docker provider, not a tag string. Drop the default `community-ansible-dev-tools` image: our base EE carries the lineage plugin. |
 | `pull_policy`, `pull_arguments` | **Drop** | Image lifecycle belongs to the Docker provider. |
 | `container_options` | **Take** (narrowed) | A typed subset (network, extra mounts, user) rather than raw CLI args, because there is no CLI. |
 | `environment_variables_pass` | **Take** | Same semantics. |
@@ -419,14 +419,14 @@ provider.
 | `known_hosts` (computed TOFU in state) | **Redo** as `ansible_known_hosts` resource | Actions cannot persist computed values. A resource can hold TOFU entries, with `reset_trigger` replacing `triggers.known_hosts`. |
 | `host_key_checking` | **Take** | Default to **true** when `known_hosts` is supplied. marshallford inherits runner's `false` default. |
 | `ssh_args()` / `ssh_known_host()` functions | **Take** as-is | Pure functions, no reason to change. Rename the namespace to our provider. |
-| `artifact_queries` (jq over navigator artifact) | **Redo** | jq (gojq) over **our** stable ledger/job_events document, not navigator's artifact schema. Results sensitive by default ([#116](https://github.com/marshallford/terraform-provider-ansible/issues/116)), with an explicit `nonsensitive` opt-out. Available only on the ephemeral and ledger data source, since actions have no outputs. |
-| `id` (UUID) | **Take** | Becomes the run ident (runner `ident`), written to the ledger. |
+| `artifact_queries` (jq over navigator artifact) | **Redo** | jq (gojq) over **our** stable lineage/job_events document, not navigator's artifact schema. Results sensitive by default ([#116](https://github.com/marshallford/terraform-provider-ansible/issues/116)), with an explicit `nonsensitive` opt-out. Available only on the ephemeral and lineage data source, since actions have no outputs. |
+| `id` (UUID) | **Take** | Becomes the run ident (runner `ident`), written to the lineage. |
 | `command` (stored in state) | **Drop** | No CLI. Expose `runner_kwargs` in debug logs only. |
 | `run_on_destroy` / `destroy_playbook` | **Redo** as a separate action bound to a destroy trigger | **Flag:** I don't know whether Terraform 1.14 `action_trigger` supports destroy events. If it does not, keep a minimal resource-wrapped teardown hook (Lane 4). |
 | `triggers.run` / `exclusive_run` / `replace` | **Drop** | Native `action_trigger` plus `replace_triggered_by` on `terraform_data` cover these. |
 | `ANSIBLE_TF_OPERATION` env | **Take** (renamed, e.g. `ANSIBLE_TF_EVENT`) | Value should be the triggering lifecycle event, if the framework exposes it to the action. Unknown, Lane 4. |
 | `ANSIBLE_TF_INVENTORY` | **Take** | Path inside the container. |
-| `ANSIBLE_TF_PREVIOUS_INVENTORY` (prior state inventory) | **Redo** | Source the previous inventory from the ledger (last successful run's inventory hash and content), not resource state. |
+| `ANSIBLE_TF_PREVIOUS_INVENTORY` (prior state inventory) | **Redo** | Source the previous inventory from the lineage (last successful run's inventory hash and content), not resource state. |
 | Run dir `RemoveAll` / `persist_run_directory` | **Take** | Add tmpfs-backed secrets ([#21](https://github.com/marshallford/terraform-provider-ansible/issues/21)) and a guaranteed cleanup path on cancel. |
 | `timeouts` (default 10 min, +5 s overhead, also runner timeout) | **Take** pattern | Good design. Also send SIGTERM to the container on context cancel. |
 | Preflight checks with attribute-path diagnostics | **Take** pattern | Excellent UX: errors are pinned to `path.Root(...)` ([`M/internal/provider/run.go#L177-L265`](https://github.com/marshallford/terraform-provider-ansible/blob/a80c3be00d49bcd5b7ae569584da552b901a1712/internal/provider/run.go#L177-L265)). |
@@ -460,7 +460,7 @@ provider.
 - [#21](https://github.com/marshallford/terraform-provider-ansible/issues/21) (open). Store the
   run directory in tmpfs. **Lesson:** secrets on disk are a known concern.
 - [#12](https://github.com/marshallford/terraform-provider-ansible/issues/12) (open). Fact
-  caching through provider private state. **Lesson:** our ledger could serve as the fact cache.
+  caching through provider private state. **Lesson:** our lineage could serve as the fact cache.
 - [#17](https://github.com/marshallford/terraform-provider-ansible/issues/17) (open). Missing
   error tests for PATH-dependent preflight. **Lesson:** inject an executor and filesystem from
   the start.
@@ -582,10 +582,10 @@ provider.
 
 | Primitive | Kind | Purpose | Key attributes |
 |---|---|---|---|
-| `ansible_playbook_run` | action | Run a playbook through ansible-runner in an EE on a target. Stream job_events as progress and write a ledger entry. | `content` (local/git/galaxy/tarball), `playbook`/`playbook_path`, `inventory` (ref or string), `ee_image_digest`, `target` (local/container/receptor), `limit`, `tags`, `skip_tags`, `start_at_task`, `force_handlers`, `check`, `diff`, `extra_vars`, `env_pass`, `env_set`, `known_hosts`, `host_key_checking`, `timezone`, `timeouts`, `run_id` |
+| `ansible_playbook_run` | action | Run a playbook through ansible-runner in an EE on a target. Stream job_events as progress and write a lineage record entry. | `content` (local/git/galaxy/tarball), `playbook`/`playbook_path`, `inventory` (ref or string), `ee_image_digest`, `target` (local/container/receptor), `limit`, `tags`, `skip_tags`, `start_at_task`, `force_handlers`, `check`, `diff`, `extra_vars`, `env_pass`, `env_set`, `known_hosts`, `host_key_checking`, `timezone`, `timeouts`, `run_id` |
 | `ansible_playbook_query` | ephemeral | Read-only "gather" run; returns jq results as sensitive and ephemeral (replaces the navigator_run ephemeral and data source). | the same execution inputs as above, plus `queries = map({jq})`; outputs `results` (sensitive) |
-| `ansible_run_ledger` | data | Read ledger entries written by the base-EE runner plugin; expose status, stats and jq over the job_events summary. | `run_id` or `selector`; outputs `status`, `stats`, `changed`, `inventory_hash`, `results` (sensitive by default) |
-| `ansible_runs` | list | Enumerate ledger runs for query and import. | `filter` (playbook, status, since) |
+| `ansible_run_lineage` | data | Read lineage entries written by the base-EE runner plugin; expose status, stats and jq over the job_events summary. | `run_id` or `selector`; outputs `status`, `stats`, `changed`, `inventory_hash`, `results` (sensitive by default) |
+| `ansible_runs` | list | Enumerate lineage runs for query and import. | `filter` (playbook, status, since) |
 | `ansible_known_hosts` | resource | Persist TOFU or supplied SSH host keys, replacing the computed `known_hosts` plus `triggers.known_hosts`. | `entries` (opt), `capture_from` (inventory ref), `reset_trigger`; computed `entries_captured` |
 | `ansible_ssh_identity` | ephemeral | Provide a private key to runs without state. Replaces `private_keys[].data`. | `name`, `private_key_wo` / source ref; outputs an opaque handle |
 | `ansible_inventory` / `ansible_host` / `ansible_group` | resource | Typed inventory, as asked for in [#34](https://github.com/marshallford/terraform-provider-ansible/issues/34). Already decided; this lane confirms demand. | as other lanes define |
@@ -594,7 +594,7 @@ provider.
 
 ## Dependency order
 
-1. **Docker provider (external):** builds the EE image from ansible-builder v3, with the ledger
+1. **Docker provider (external):** builds the EE image from ansible-builder v3, with the lineage
    runner plugin in the base image, and outputs `image digest`. Every execution primitive below
    takes that digest as input. No code dependency, only a typed root-module wire.
 2. `ssh_known_host` and `ssh_args` functions: no dependencies.
@@ -607,6 +607,6 @@ provider.
    job_events reader. Depends on the Docker-provided EE for container and receptor targets.
 7. `ansible_playbook_run` (action): depends on 3, 4, 5 and 6, plus the Docker EE.
 8. `ansible_playbook_query` (ephemeral): depends on 3, 4 and 6, plus the Docker EE.
-9. `ansible_run_ledger` (data) and `ansible_runs` (list): depend on the ledger format written by
+9. `ansible_run_lineage` (data) and `ansible_runs` (list): depend on the lineage format written by
    the base-EE plugin (Docker-built), and on 7 having run.
 10. `ansible_teardown` (fallback): depends on 7 and on Lane 4's answer.

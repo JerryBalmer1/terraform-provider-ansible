@@ -16,8 +16,8 @@ import (
 // piece is real; nothing is faked:
 //
 //  1. resource ansible_execution_environment renders an EE build context
-//     (UBI 9, Python 3.12, ansible-runner 2.4.3, the ledger plugin from
-//     internal/ledger/plugin) into a temp dir;
+//     (UBI 9, Python 3.12, ansible-runner 2.4.3, the lineage plugin from
+//     internal/lineage/plugin) into a temp dir;
 //  2. the test builds it with plain `docker build` (build pass 1 only; the
 //     Docker provider owns image builds later);
 //  3. action ansible_playbook_run runs a localhost playbook through the Go
@@ -69,7 +69,7 @@ resource "ansible_execution_environment" "ee" {
     package_system = "python3.12"
     python_path    = "/usr/bin/python3.12"
   }
-  include_ledger_plugin = true
+  include_lineage_plugin = true
   context_path          = %q
 }
 `, hclPath(ctxDir))
@@ -109,12 +109,12 @@ data "ansible_run" "r" {
 		resource.TestStep{
 			Config: run,
 			Check: func(*terraform.State) error {
-				b, err := os.ReadFile(filepath.Join(artifacts, "acc-e2e", "ledger.json"))
+				b, err := os.ReadFile(filepath.Join(artifacts, "acc-e2e", "lineage.json"))
 				if err != nil {
-					return fmt.Errorf("ledger.json after run: %w", err)
+					return fmt.Errorf("lineage.json after run: %w", err)
 				}
 				if !strings.Contains(string(b), "successful") {
-					return fmt.Errorf("ledger: %s", b)
+					return fmt.Errorf("lineage: %s", b)
 				}
 				return nil
 			},
@@ -126,7 +126,7 @@ data "ansible_run" "r" {
 				resource.TestCheckResourceAttr("data.ansible_run.r", "found", "true"),
 				resource.TestCheckResourceAttr("data.ansible_run.r", "status", "successful"),
 				resource.TestCheckResourceAttr("data.ansible_run.r", "rc", "0"),
-				resource.TestCheckResourceAttr("data.ansible_run.r", "ledger_source", "plugin"),
+				resource.TestCheckResourceAttr("data.ansible_run.r", "lineage_source", "plugin"),
 				resource.TestCheckResourceAttr("data.ansible_run.r", "changed_hosts.0", "h1"),
 				resource.TestCheckResourceAttr("data.ansible_run.r", "stats.h1.changed", "1"),
 				resource.TestCheckResourceAttr("data.ansible_run.r", "artifact_data", `{"answer":42}`),

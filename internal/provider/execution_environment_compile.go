@@ -29,13 +29,13 @@ const (
 	// Virtual additional_build_files sources. They are not paths on disk:
 	// the provider supplies their content when it renders the context.
 	eeVirtualExtensions = ".terraform-provider-ansible/tf-ee"
-	eeVirtualLedger     = ".terraform-provider-ansible/ledger_plugin"
+	eeVirtualLineage    = ".terraform-provider-ansible/lineage_plugin"
 	eeExtensionsDest    = "tf-ee"
-	eeLedgerDest        = "ledger_plugin"
+	eeLineageDest       = "lineage_plugin"
 )
 
 // eeSpec is the provider-level EE definition: builder v3 plus the
-// powershell, ledger and receptor extensions, before compilation.
+// powershell, lineage and receptor extensions, before compilation.
 type eeSpec struct {
 	BaseImage         string
 	AnsibleCore       string
@@ -53,7 +53,7 @@ type eeSpec struct {
 	BuildArgDefaults  map[string]string
 	Options           *builder.Options
 	PowerShell        *eePowerShell
-	IncludeLedger     bool
+	IncludeLineage    bool
 	IncludeReceptor   bool
 	BaseDir           string
 	GalaxyKeyring     string
@@ -179,24 +179,24 @@ func compileEE(s eeSpec, pluginFiles func() (fs.FS, error)) (*builder.Definition
 		opts.VirtualSources[eeVirtualExtensions] = ext
 		def.AdditionalBuildFiles = append(def.AdditionalBuildFiles, builder.BuildFile{Src: eeVirtualExtensions, Dest: eeExtensionsDest})
 	}
-	if s.IncludeLedger {
+	if s.IncludeLineage {
 		if pluginFiles == nil {
-			return nil, opts, nil, fmt.Errorf("include_ledger_plugin: no ledger plugin source is available in this provider build")
+			return nil, opts, nil, fmt.Errorf("include_lineage_plugin: no lineage plugin source is available in this provider build")
 		}
 		fsys, err := pluginFiles()
 		if err != nil {
-			return nil, opts, nil, fmt.Errorf("include_ledger_plugin: reading the ledger plugin files: %w", err)
+			return nil, opts, nil, fmt.Errorf("include_lineage_plugin: reading the lineage plugin files: %w", err)
 		}
 		if _, err := fs.Stat(fsys, "pyproject.toml"); err != nil {
 			if _, err2 := fs.Stat(fsys, "setup.py"); err2 != nil {
-				return nil, opts, nil, fmt.Errorf("include_ledger_plugin: the ledger plugin tree has no pyproject.toml or setup.py at its root")
+				return nil, opts, nil, fmt.Errorf("include_lineage_plugin: the lineage plugin tree has no pyproject.toml or setup.py at its root")
 			}
 		}
-		opts.VirtualSources[eeVirtualLedger] = fsys
-		def.AdditionalBuildFiles = append(def.AdditionalBuildFiles, builder.BuildFile{Src: eeVirtualLedger, Dest: eeLedgerDest})
+		opts.VirtualSources[eeVirtualLineage] = fsys
+		def.AdditionalBuildFiles = append(def.AdditionalBuildFiles, builder.BuildFile{Src: eeVirtualLineage, Dest: eeLineageDest})
 		extSteps = append(extSteps,
-			"COPY "+builder.UserContentSubfolder+"/"+eeLedgerDest+"/ /tmp/tf-ee-ledger-plugin/",
-			"RUN $PYCMD -m pip install --no-cache-dir /tmp/tf-ee-ledger-plugin && rm -rf /tmp/tf-ee-ledger-plugin")
+			"COPY "+builder.UserContentSubfolder+"/"+eeLineageDest+"/ /tmp/tf-ee-lineage-plugin/",
+			"RUN $PYCMD -m pip install --no-cache-dir /tmp/tf-ee-lineage-plugin && rm -rf /tmp/tf-ee-lineage-plugin")
 	}
 
 	for _, k := range builder.StepSections {

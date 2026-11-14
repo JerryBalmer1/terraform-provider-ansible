@@ -13,10 +13,10 @@ Environment: Windows 11 (the controller is the Windows case from synthesis §2.1
   - tfplugindocs generate and validate.
   - Every opt-in Docker suite (§7).
 - **End-to-end acceptance passed** in `TestAccEndToEndBuildRunReadBack` on this Windows machine:
-  1. `ansible_execution_environment` renders the context (UBI 9, Python 3.12, ansible-runner 2.4.3, ledger plugin).
+  1. `ansible_execution_environment` renders the context (UBI 9, Python 3.12, ansible-runner 2.4.3, lineage plugin).
   2. Plain `docker build` builds the image.
   3. `ansible_playbook_run` runs a localhost playbook through the Go codec in a one-shot worker container.
-  4. `data.ansible_run` reads `status = successful`, `rc = 0`, `ledger_source = plugin`, per-host stats and `set_stats` data on the next plan.
+  4. `data.ansible_run` reads `status = successful`, `rc = 0`, `lineage_source = plugin`, per-host stats and `set_stats` data on the next plan.
 - **One locked decision needed a protocol-level workaround** (decision 2, every action secret is WriteOnly). terraform-plugin-framework v1.19.0 rejects any value in a WriteOnly action attribute. The provider is served through a thin wrapper that drops only that diagnostic (§4.1). See open question 1.
 
 ## 2. Per-lane status
@@ -29,7 +29,7 @@ The coordinator wrote the skeleton and the contract before the lanes started. Th
   - `go.mod` (module `github.com/JerryBalmer1/terraform-provider-ansible`, pins below), `main.go`, `internal/provider/provider.go`.
   - Per-lane registration files: `requirements_register.go` (C), `host_register.go` (D), `run_register.go` (E).
   - `provider_test.go`, `server.go` (added at integration).
-  - The contract files `internal/runner/{stream,datadir,events}/*_contract.go`, `internal/exec/target_contract.go`, `internal/ledger/ledger_contract.go`.
+  - The contract files `internal/runner/{stream,datadir,events}/*_contract.go`, `internal/exec/target_contract.go`, `internal/lineage/lineage_contract.go`.
 - **Tooling:**
   - `GNUmakefile`, `.build.ps1` (Build/Lint/Test/Docs/TestAcc), `.golangci.yml`, `.gitignore`, `.goreleaser.yml`, `terraform-registry-manifest.json`.
   - `LICENSE`, `NOTICE`, `CHANGELOG.md`, `CLAUDE.md`, `README.md`.
@@ -83,7 +83,7 @@ Results:
 
 - **All 5 ansible-builder 3.2.0 goldens are byte-identical**, for the Containerfile and every context file.
 - **The drift test** (`ANSIBLE_BUILDER_DRIFT=1`) runs real ansible-builder 3.2.0 (sdist sha256 `8cd86390…6212`) in `python:3.12-slim` and passes.
-- **A real image build passes:** pwsh 7.6.9 with sha256 verified, Pester through Install-PSResource, receptor v1.6.9 and the ledger plugin. This settles synthesis item 14 ("pwsh installs cleanly on UBI9").
+- **A real image build passes:** pwsh 7.6.9 with sha256 verified, Pester through Install-PSResource, receptor v1.6.9 and the lineage plugin. This settles synthesis item 14 ("pwsh installs cleanly on UBI9").
 
 ### Lane D — inventory and ephemerals: done
 
@@ -115,9 +115,9 @@ Files:
   - `container/{container.go,container_test.go}`.
   - `local/{local.go,local_posix.go,local_windows.go,local_test.go}`.
   - `receptor/receptor.go`.
-- `internal/ledger/`:
-  - `ledger.go`, `ledger_test.go`, `testdata/{ok,failed}/`.
-  - `plugin/{pyproject.toml,ansible_runner_ledger/__init__.py}` (embedded).
+- `internal/lineage/`:
+  - `lineage.go`, `lineage_test.go`, `testdata/{ok,failed}/`.
+  - `plugin/{pyproject.toml,ansible_runner_lineage/__init__.py}` (embedded).
 - `internal/provider/`:
   - `{run_common,playbook_run_action,playbook_run_sink,playbook_run_scrub,playbook_run_overlay,run_data_source,controller_runtime_data_source}.go` and `run_register.go`.
   - Tests: `run_fakes_test.go`, `playbook_run_action_test.go`, `playbook_run_e2e_test.go`, `run_data_source_test.go`.
@@ -126,7 +126,7 @@ Files:
 
 Results:
 
-- **Ledger plugin verified in a real runner:** `transmit | worker | process` (runner 2.4.3) puts `ledger.json` into the processed artifacts.
+- **Lineage plugin verified in a real runner:** `transmit | worker | process` (runner 2.4.3) puts `lineage.json` into the processed artifacts.
 - **Docker integration tests pass:** piping, timeouts, cancellation, and no leftover containers.
 
 ### Integration (coordinator)
@@ -160,7 +160,7 @@ The contract was written by the coordinator, acting as Lane A, before the lanes 
 3. **The `suppress_env_files` comment was corrected** (Lane B finding, measured). The contract and synthesis D6 said `suppress_env_files` in `env/settings` suppresses env leakage. In runner 2.4.3 it does nothing from `env/settings`; runner honours it only as the transmit kwarg, which Encode always sends.
    - Even as a kwarg it does **not** stop the worker environment appearing in the `starting` status and `artifacts/<ident>/command`.
    - The action therefore deletes `command` and `env.list` from returned artifacts, and never persists the starting status.
-4. **No change, but recorded:** `ledger.Ledger` stays as in the contract. Lane E's extra fields (`unreachable_hosts`, `failed_tasks`, `artifact_data`, `source`, …) live in `ledger.Extra`, returned by `ledger.ReadExtra`.
+4. **No change, but recorded:** `lineage.Record` stays as in the contract. Lane E's extra fields (`unreachable_hosts`, `failed_tasks`, `artifact_data`, `source`, …) live in `lineage.Extra`, returned by `lineage.ReadExtra`.
 5. **Lint config:** the misspell locale `US` was removed so British spellings, used throughout the research docs and code comments, pass. Real misspellings are still caught.
 
 ## 4. Departures from the synthesis table
@@ -193,8 +193,8 @@ The contract was written by the coordinator, acting as Lane A, before the lanes 
 | `ansible_playbook_run` `inventory` | — | Inventory **content** (YAML or JSON string), e.g. `ansible_inventory.lab.rendered` | One input, no path handling on Windows |
 | Upstream `playbooks`, `inventories`, `*_file` inputs, `vault_ids`, `extra_vars_files`, connection flags | — | Dropped (see `internal/exec/UPSTREAM_DIFF.md`) | Single playbook per action; files are replaced by write-only values; connection flags belong in inventory |
 | `target.receptor` | v1 | Schema present; configuring it is a ValidateConfig error | Decision 6: receptor is a later phase |
-| `ansible_run` | `run_id` \| `artifacts_dir` | Same; a missing run gives `found = false` (no error). `ledger`, `artifact_data`, `query_result` are Sensitive. Extra outputs `dir`, `playbook`, `started`, `finished`, `ledger_source`, `unreachable_hosts` | The first plan before any run must not fail |
-| `ansible_controller_runtime` | out `os`, `valid`, `reason`, `engine_version` | Adds `arch`, `engine_api_version`, `engine_os`, `ledger_plugin`; inputs `runner_path` and `require_valid` (default false: report via `valid`; true: an invalid runtime is an error). `local` on Windows is always a plan-time error on the action | A data source that errors would break plans on machines that only render content |
+| `ansible_run` | `run_id` \| `artifacts_dir` | Same; a missing run gives `found = false` (no error). `lineage`, `artifact_data`, `query_result` are Sensitive. Extra outputs `dir`, `playbook`, `started`, `finished`, `lineage_source`, `unreachable_hosts` | The first plan before any run must not fail |
+| `ansible_controller_runtime` | out `os`, `valid`, `reason`, `engine_version` | Adds `arch`, `engine_api_version`, `engine_os`, `lineage_plugin`; inputs `runner_path` and `require_valid` (default false: report via `valid`; true: an invalid runtime is an error). `local` on Windows is always a plan-time error on the action | A data source that errors would break plans on machines that only render content |
 | `ansible_execution_environment` | `ansible_core`/`ansible_runner` optional | Required strings, no defaults | The provider never chooses pins |
 | `ansible_execution_environment` base image | RPM family | Known non-RPM images (Debian, Ubuntu, Alpine, SUSE, distroless, official `python`/`node`/`golang`) are a plan-time error; unrecognised images warn | Decision 12 |
 | `ansible_execution_environment` PowerShell | extension compiled away | Compiled into `additional_build_files` (under `.terraform-provider-ansible/…`, supplied in memory) and the first `append_final` steps; pwsh comes from the portable glibc tarball, not the RPM | The tarball covers x64 and arm64; running plain ansible-builder on `definition_yaml` alone would warn that the in-memory files are missing |
@@ -333,7 +333,7 @@ Leftover on this machine: image `tfansible-test-ee:dev`, which Lane E built for 
   - TOFU capture needs a run, so it is an action or a resource with a run.
 - **List resources:**
   - `ListResources` returns an empty slice; `server.go` already forwards list RPCs.
-  - `ansible_runs` can reuse `ledger.ReadExtra` over `artifacts_dir`.
+  - `ansible_runs` can reuse `lineage.ReadExtra` over `artifacts_dir`.
   - `ansible_host` and `ansible_group` lists can reuse `internal/inventory`'s parsers.
 - **`ansible_modules`** (opt-in plan-time, decision 7): needs a short worker run of `ansible-doc --list --json` or `ansible-galaxy collection list --format json` in the EE. `exec/container` supports a custom `RunOpts.Args`.
 - **Framework:**
@@ -347,8 +347,8 @@ Leftover on this machine: image `tfansible-test-ee:dev`, which Lane E built for 
   - Docker contexts (for example `desktop-linux`) are not resolved; `DOCKER_HOST` or the default npipe/socket is used.
   - Private-registry pull authentication is not implemented.
   - Pull-if-missing is untested; no images were deleted to test it.
-- **The `local` target** has not been run against a real host ansible-runner. Only the POSIX `cat`/`sh` tests ran, in a `golang:1.25` container. `LedgerPluginInstalled` is untested.
-- **Ledger plugin install:** Lane C's EE installs it with an isolated pip build, which fetches setuptools from PyPI during the image build (verified working). Lane E recommended `--no-build-isolation` for offline builds, but that flag depends on setuptools being present in the base. Settle this when offline EE builds matter.
+- **The `local` target** has not been run against a real host ansible-runner. Only the POSIX `cat`/`sh` tests ran, in a `golang:1.25` container. `LineagePluginInstalled` is untested.
+- **Lineage plugin install:** Lane C's EE installs it with an isolated pip build, which fetches setuptools from PyPI during the image build (verified working). Lane E recommended `--no-build-isolation` for offline builds, but that flag depends on setuptools being present in the base. Settle this when offline EE builds matter.
 
 ## 10. Open questions
 

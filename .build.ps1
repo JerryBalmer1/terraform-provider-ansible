@@ -88,7 +88,11 @@ task Test {
 task Lint {
     Invoke-Native go vet, ./...
     Invoke-Native go run, $GolangciLint, run, ./...
-    $unformatted = gofmt -l .
+    # Tracked and untracked-but-not-ignored .go files only, so agent worktrees under
+    # .claude/worktrees/ (gitignored) are not checked.
+    $goFiles = @(git ls-files --cached --others --exclude-standard -- '*.go' | Where-Object { Test-Path -LiteralPath $_ })
+    if ($LASTEXITCODE -ne 0) { throw "git ls-files failed with exit code $LASTEXITCODE" }
+    $unformatted = if ($goFiles) { gofmt -l @goFiles } else { @() }
     if ($LASTEXITCODE -ne 0) { throw "gofmt -l failed with exit code $LASTEXITCODE" }
     if ($unformatted) {
         throw "gofmt needed:`n$($unformatted -join "`n")"

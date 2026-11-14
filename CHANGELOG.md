@@ -15,3 +15,7 @@ First build pass.
 - `ansible_host` has no secret attributes. To migrate from a host's `password_wo` (or a password in its `variables`), move it to `host_secrets` on `ansible_playbook_run`: `host_secrets = { web01 = { ansible_password = ... } }`.
 - `ansible_playbook_run.run_id` is required, so every run is addressable by `data "ansible_run"`. Use a value kept in state (for example `random_id`), not `timestamp()`.
 - No private key is checked in. The runner golden for env/ssh_key was replaced by `TestDockerWorkerSSHKey`, which generates its key at test time.
+
+Second build pass.
+
+- Renamed the run "ledger" to "lineage" throughout: `internal/lineage`, `lineage.json`, the `ansible_runner_lineage` plugin, `include_lineage_plugin`, and `data "ansible_run"` outputs `lineage`, `lineage_source` (and `ansible_controller_runtime.lineage_plugin`).

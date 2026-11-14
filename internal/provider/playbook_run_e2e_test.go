@@ -12,11 +12,11 @@ import (
 )
 
 // TestPlaybookRunE2EContainer runs a real playbook end to end: real stream
-// codec, Docker Engine, `ansible-runner worker` in an EE image, ledger
+// codec, Docker Engine, `ansible-runner worker` in an EE image, lineage
 // plugin, then data "ansible_run" on the next plan.
 //
 // Needs ANSIBLE_E2E_IMAGE: an image with ansible-core, ansible-runner 2.4.x
-// and the ledger plugin installed, and a writable /runner. Step 1 runs the
+// and the lineage plugin installed, and a writable /runner. Step 1 runs the
 // playbook; step 2 re-plans the same config, so the data source (read at
 // plan time, before actions) now sees the run.
 func TestPlaybookRunE2EContainer(t *testing.T) {
@@ -72,12 +72,12 @@ data "ansible_run" "r" {
 			Config: config,
 			Check: func(*terraform.State) error {
 				dir := filepath.Join(artifacts, "e2e-1")
-				b, err := os.ReadFile(filepath.Join(dir, "ledger.json"))
+				b, err := os.ReadFile(filepath.Join(dir, "lineage.json"))
 				if err != nil {
 					return err
 				}
 				if !strings.Contains(string(b), `"status": "successful"`) && !strings.Contains(string(b), `"status":"successful"`) {
-					return fmt.Errorf("ledger: %s", b)
+					return fmt.Errorf("lineage: %s", b)
 				}
 				if _, err := os.Stat(filepath.Join(dir, "command")); err == nil {
 					return fmt.Errorf("command artifact (worker env) was kept")
@@ -100,7 +100,7 @@ data "ansible_run" "r" {
 				resource.TestCheckResourceAttr("data.ansible_run.r", "found", "true"),
 				resource.TestCheckResourceAttr("data.ansible_run.r", "status", "successful"),
 				resource.TestCheckResourceAttr("data.ansible_run.r", "rc", "0"),
-				resource.TestCheckResourceAttr("data.ansible_run.r", "ledger_source", "plugin"),
+				resource.TestCheckResourceAttr("data.ansible_run.r", "lineage_source", "plugin"),
 				resource.TestCheckResourceAttr("data.ansible_run.r", "changed_hosts.0", "h1"),
 				resource.TestCheckResourceAttr("data.ansible_run.r", "stats.h1.changed", "1"),
 				resource.TestCheckResourceAttr("data.ansible_run.r", "artifact_data", `{"answer":42}`),

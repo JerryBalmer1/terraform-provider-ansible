@@ -1,4 +1,4 @@
-package ledger
+package lineage
 
 import (
 	"bytes"
@@ -18,22 +18,22 @@ import (
 )
 
 // ErrNotImplemented is kept for callers written against the pre-Lane-E stub.
-var ErrNotImplemented = errors.New("ledger: not implemented")
+var ErrNotImplemented = errors.New("lineage: not implemented")
 
 // ErrNoRun is returned (wrapped, and matching fs.ErrNotExist) when a
-// directory holds neither ledger.json nor runner artifacts.
-var ErrNoRun = fmt.Errorf("ledger: no run artifacts found: %w", fs.ErrNotExist)
+// directory holds neither lineage.json nor runner artifacts.
+var ErrNoRun = fmt.Errorf("lineage: no run artifacts found: %w", fs.ErrNotExist)
 
-// Sources recorded in Ledger.Source.
+// Sources recorded in Record.Source.
 const (
-	// SourcePlugin: ledger.json written by the runner plugin.
+	// SourcePlugin: lineage.json written by the runner plugin.
 	SourcePlugin = "plugin"
 	// SourceArtifacts: rebuilt from status, rc and job_events because the
 	// plugin was not installed where the worker ran.
 	SourceArtifacts = "artifacts"
 )
 
-// Version is the ledger_version the plugin in this tree writes.
+// Version is the lineage_version the plugin in this tree writes.
 const Version = 1
 
 // FailedTask is one failed or unreachable host result. Msg is bounded (512
@@ -45,21 +45,21 @@ type FailedTask struct {
 	Msg         string `json:"msg"`
 }
 
-// Extra holds the fields Lane E added to the contract's Ledger. They are
-// decoded from the same ledger.json object.
+// Extra holds the fields Lane E added to the contract's Record. They are
+// decoded from the same lineage.json object.
 type Extra struct {
-	LedgerVersion    int            `json:"ledger_version"`
+	LineageVersion   int            `json:"lineage_version"`
 	Source           string         `json:"source"`
 	UnreachableHosts []string       `json:"unreachable_hosts"`
 	FailedTasks      []FailedTask   `json:"failed_tasks"`
 	ArtifactData     map[string]any `json:"artifact_data,omitempty"`
 	RunnerVersion    string         `json:"runner_version,omitempty"`
-	// Dir is the artifacts/<ident> directory the ledger was read from (not
-	// part of ledger.json).
+	// Dir is the artifacts/<ident> directory the lineage was read from (not
+	// part of lineage.json).
 	Dir string `json:"-"`
 }
 
-// Counter names in Ledger.Stats[host]. The plugin writes ansible's "dark"
+// Counter names in Record.Stats[host]. The plugin writes ansible's "dark"
 // as "unreachable".
 var Counters = []string{"ok", "changed", "failures", "unreachable", "skipped", "rescued", "ignored"}
 
@@ -70,46 +70,46 @@ var pluginFS embed.FS
 
 // PluginFiles returns the runner plugin's Python package tree,
 // pip-installable from the root of the returned FS (pyproject.toml at the
-// root, package ansible_runner_ledger/).
+// root, package ansible_runner_lineage/).
 func PluginFiles() (fs.FS, error) {
 	return fs.Sub(pluginFS, "plugin")
 }
 
-// Read reads the ledger of one run.
+// Read reads the lineage of one run.
 //
 // artifactsDir is the run's artifact directory (artifacts/<ident>/, the
 // directory holding status, rc and job_events). For convenience Read also
 // accepts its parent when that parent holds exactly one run directory, so a
 // directory produced by the stream decoder works either way.
 //
-// When ledger.json is present it is decoded; the rc and status artifact files
+// When lineage.json is present it is decoded; the rc and status artifact files
 // override the plugin's rc/status because runner writes them after the
-// plugin's last hook. When ledger.json is absent (no plugin in the EE, or
-// the local target without the plugin) the ledger is rebuilt from the status
+// plugin's last hook. When lineage.json is absent (no plugin in the EE, or
+// the local target without the plugin) the lineage is rebuilt from the status
 // and rc files and job_events, and Source is SourceArtifacts.
-func Read(artifactsDir string) (Ledger, error) {
+func Read(artifactsDir string) (Record, error) {
 	l, _, err := ReadExtra(artifactsDir)
 	return l, err
 }
 
-// ReadExtra is Read plus the fields beyond the contract's Ledger.
-func ReadExtra(artifactsDir string) (Ledger, Extra, error) {
+// ReadExtra is Read plus the fields beyond the contract's Record.
+func ReadExtra(artifactsDir string) (Record, Extra, error) {
 	dir, err := resolveDir(artifactsDir)
 	if err != nil {
-		return Ledger{}, Extra{}, err
+		return Record{}, Extra{}, err
 	}
 	var (
-		l Ledger
+		l Record
 		x Extra
 	)
 	raw, err := os.ReadFile(filepath.Join(dir, FileName))
 	switch {
 	case err == nil:
 		if err := json.Unmarshal(raw, &l); err != nil {
-			return Ledger{}, Extra{}, fmt.Errorf("ledger: decode %s: %w", filepath.Join(dir, FileName), err)
+			return Record{}, Extra{}, fmt.Errorf("lineage: decode %s: %w", filepath.Join(dir, FileName), err)
 		}
 		if err := json.Unmarshal(raw, &x); err != nil {
-			return Ledger{}, Extra{}, fmt.Errorf("ledger: decode %s: %w", filepath.Join(dir, FileName), err)
+			return Record{}, Extra{}, fmt.Errorf("lineage: decode %s: %w", filepath.Join(dir, FileName), err)
 		}
 		if x.Source == "" {
 			x.Source = SourcePlugin
@@ -117,10 +117,10 @@ func ReadExtra(artifactsDir string) (Ledger, Extra, error) {
 	case errors.Is(err, fs.ErrNotExist):
 		l, x, err = rebuild(dir)
 		if err != nil {
-			return Ledger{}, Extra{}, err
+			return Record{}, Extra{}, err
 		}
 	default:
-		return Ledger{}, Extra{}, fmt.Errorf("ledger: %w", err)
+		return Record{}, Extra{}, fmt.Errorf("lineage: %w", err)
 	}
 
 	if s, ok := readTrim(filepath.Join(dir, "status")); ok {
@@ -153,7 +153,7 @@ func resolveDir(dir string) (string, error) {
 		if errors.Is(err, fs.ErrNotExist) {
 			return "", fmt.Errorf("%w: %s", ErrNoRun, dir)
 		}
-		return "", fmt.Errorf("ledger: %w", err)
+		return "", fmt.Errorf("lineage: %w", err)
 	}
 	var runs []string
 	for _, e := range entries {
@@ -167,7 +167,7 @@ func resolveDir(dir string) (string, error) {
 	case 1:
 		return runs[0], nil
 	default:
-		return "", fmt.Errorf("ledger: %s holds %d runs; point at one artifacts/<ident> directory", dir, len(runs))
+		return "", fmt.Errorf("lineage: %s holds %d runs; point at one artifacts/<ident> directory", dir, len(runs))
 	}
 }
 
@@ -215,7 +215,7 @@ func ReadRawEvents(dir string) ([]json.RawMessage, error) {
 		return nil, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("ledger: %w", err)
+		return nil, fmt.Errorf("lineage: %w", err)
 	}
 	type item struct {
 		counter int
@@ -230,7 +230,7 @@ func ReadRawEvents(dir string) ([]json.RawMessage, error) {
 		}
 		b, err := os.ReadFile(filepath.Join(evDir, name))
 		if err != nil {
-			return nil, fmt.Errorf("ledger: %w", err)
+			return nil, fmt.Errorf("lineage: %w", err)
 		}
 		b = bytes.TrimSpace(b)
 		if !json.Valid(b) {
@@ -270,13 +270,13 @@ var statsKeys = map[string]string{
 	"skipped": "skipped", "rescued": "rescued", "ignored": "ignored", "processed": "",
 }
 
-func rebuild(dir string) (Ledger, Extra, error) {
+func rebuild(dir string) (Record, Extra, error) {
 	evs, err := ReadEvents(dir)
 	if err != nil {
-		return Ledger{}, Extra{}, err
+		return Record{}, Extra{}, err
 	}
-	l := Ledger{Ident: filepath.Base(dir), Stats: map[string]map[string]int{}}
-	x := Extra{LedgerVersion: Version, Source: SourceArtifacts}
+	l := Record{Ident: filepath.Base(dir), Stats: map[string]map[string]int{}}
+	x := Extra{LineageVersion: Version, Source: SourceArtifacts}
 	for _, ev := range evs {
 		if l.Started == "" && ev.Created != "" {
 			l.Started = ev.Created
@@ -322,7 +322,7 @@ func rebuild(dir string) (Ledger, Extra, error) {
 	}
 	_, hasStatus := readTrim(filepath.Join(dir, "status"))
 	if !hasStatus && len(evs) == 0 {
-		return Ledger{}, Extra{}, fmt.Errorf("%w: %s", ErrNoRun, dir)
+		return Record{}, Extra{}, fmt.Errorf("%w: %s", ErrNoRun, dir)
 	}
 	return l, x, nil
 }
@@ -352,7 +352,7 @@ func FailureMsg(res json.RawMessage) string {
 	return ""
 }
 
-// Bound truncates s to the ledger's message limit.
+// Bound truncates s to the lineage's message limit.
 func Bound(s string) string {
 	if len(s) <= maxMsg {
 		return s
@@ -367,8 +367,8 @@ func Bound(s string) string {
 func utf8Start(b byte) bool { return b&0xC0 != 0x80 }
 
 // normalise fills every counter for every host and recomputes the host lists
-// from the stats, so plugin and fallback ledgers look the same.
-func normalise(l *Ledger, x *Extra) {
+// from the stats, so plugin and fallback lineages look the same.
+func normalise(l *Record, x *Extra) {
 	if l.Stats == nil {
 		l.Stats = map[string]map[string]int{}
 	}
@@ -399,7 +399,7 @@ func normalise(l *Ledger, x *Extra) {
 	if x.FailedTasks == nil {
 		x.FailedTasks = []FailedTask{}
 	}
-	if x.LedgerVersion == 0 {
-		x.LedgerVersion = Version
+	if x.LineageVersion == 0 {
+		x.LineageVersion = Version
 	}
 }

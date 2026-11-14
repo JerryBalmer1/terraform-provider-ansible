@@ -131,7 +131,7 @@ resource "terraform_data" "web" {
 Optional:
 
 - `container` (Attributes) Run `ansible-runner worker` in a one-shot container through the Docker Engine API. The provider pulls a missing image but never builds one. The container is always removed. (see [below for nested schema](#nestedatt--target--container))
-- `local` (Attributes) Run `ansible-runner worker` as a subprocess on this POSIX controller. Rejected on native Windows. Without the ledger plugin in that Python environment the run still works and the action warns; `ansible_run` then rebuilds the ledger from the artifacts. (see [below for nested schema](#nestedatt--target--local))
+- `local` (Attributes) Run `ansible-runner worker` as a subprocess on this POSIX controller. Rejected on native Windows. Without the lineage plugin in that Python environment the run still works and the action warns; `ansible_run` then rebuilds the lineage from the artifacts. (see [below for nested schema](#nestedatt--target--local))
 - `receptor` (Attributes) Submit the run as receptor work. **Not implemented in this release**; configuring it is a validation error. (see [below for nested schema](#nestedatt--target--receptor))
 
 <a id="nestedatt--target--container"></a>
@@ -139,7 +139,7 @@ Optional:
 
 Required:
 
-- `image` (String) Execution environment image. Pin it by digest (`repo@sha256:...`) or image ID (`sha256:...`); a tag works but draws a warning. The image needs `ansible-runner` on PATH; the provider's base EE also carries the ledger plugin.
+- `image` (String) Execution environment image. Pin it by digest (`repo@sha256:...`) or image ID (`sha256:...`); a tag works but draws a warning. The image needs `ansible-runner` on PATH; the provider's base EE also carries the lineage plugin.
 
 Optional:
 

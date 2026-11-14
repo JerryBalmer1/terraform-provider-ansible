@@ -10,7 +10,7 @@ import (
 var DefaultWorkerArgs = []string{"ansible-runner", "worker", "--private-data-dir=/runner"}
 
 // RunIDEnv is the worker environment variable that carries the provider's
-// run_id to the ledger plugin. It is not a secret.
+// run_id to the lineage plugin. It is not a secret.
 const RunIDEnv = "ANSIBLE_TF_RUN_ID"
 
 // ErrUnsupported is returned by a target that cannot run on this platform

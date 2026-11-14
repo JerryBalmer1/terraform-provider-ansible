@@ -45,7 +45,7 @@ type controllerRuntimeModel struct {
 	EngineVersion    types.String `tfsdk:"engine_version"`
 	EngineAPIVersion types.String `tfsdk:"engine_api_version"`
 	EngineOS         types.String `tfsdk:"engine_os"`
-	LedgerPlugin     types.Bool   `tfsdk:"ledger_plugin"`
+	LineagePlugin    types.Bool   `tfsdk:"lineage_plugin"`
 }
 
 func (d *controllerRuntimeDataSource) Metadata(_ context.Context, req datasource.MetadataRequest, resp *datasource.MetadataResponse) {
@@ -82,9 +82,9 @@ func (d *controllerRuntimeDataSource) Schema(_ context.Context, _ datasource.Sch
 			"engine_version":     schema.StringAttribute{Computed: true, MarkdownDescription: "Docker Engine version (`container` only; null otherwise or when unreachable)."},
 			"engine_api_version": schema.StringAttribute{Computed: true, MarkdownDescription: "Docker Engine API version (`container` only)."},
 			"engine_os":          schema.StringAttribute{Computed: true, MarkdownDescription: "Engine OS type (`linux` or `windows`; `container` only)."},
-			"ledger_plugin": schema.BoolAttribute{
+			"lineage_plugin": schema.BoolAttribute{
 				Computed:            true,
-				MarkdownDescription: "`local` only: whether ansible-runner's Python has the ledger plugin. Null for other targets (the EE image decides).",
+				MarkdownDescription: "`local` only: whether ansible-runner's Python has the lineage plugin. Null for other targets (the EE image decides).",
 			},
 		},
 	}
@@ -114,7 +114,7 @@ func (d *controllerRuntimeDataSource) Read(ctx context.Context, req datasource.R
 	m.OS = types.StringValue(goos)
 	m.Arch = types.StringValue(runtime.GOARCH)
 	m.EngineVersion, m.EngineAPIVersion, m.EngineOS = types.StringNull(), types.StringNull(), types.StringNull()
-	m.LedgerPlugin = types.BoolNull()
+	m.LineagePlugin = types.BoolNull()
 
 	valid, reason := true, ""
 	switch m.ExecutionTarget.ValueString() {
@@ -147,7 +147,7 @@ func (d *controllerRuntimeDataSource) Read(ctx context.Context, req datasource.R
 			break
 		}
 		if ok, err := d.deps.localPlugin(ctx, m.RunnerPath.ValueString()); err == nil {
-			m.LedgerPlugin = types.BoolValue(ok)
+			m.LineagePlugin = types.BoolValue(ok)
 		}
 	case runTargetReceptor:
 		valid, reason = false, "the receptor target is not implemented in this provider release"

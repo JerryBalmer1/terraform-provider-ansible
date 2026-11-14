@@ -34,7 +34,7 @@ resource "ansible_execution_environment" "base" {
     modules_json = data.ansible_requirements.ee.powershell_modules_json
   }
 
-  include_ledger_plugin = true
+  include_lineage_plugin = true
   include_receptor      = true
 
   additional_build_steps = {

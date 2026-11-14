@@ -11,15 +11,15 @@ None of the locked decisions is impossible. Five need tightening.
 | # | Decision | What the research found | Effect | Source |
 |---|---|---|---|---|
 | D1 | Terraform 1.14+ | Actions and `terraform query` exist from 1.14.0, but `before_destroy`/`after_destroy` triggers, `on_failure` (halt/taint/continue), and dependency-correct action ordering arrive in **1.16.0**. Current Terraform is 1.17.1. | Keep `>= 1.14` as the hard floor only if we also ship a destroy-time fallback resource. **Recommend a supported floor of 1.16** and drop the fallback. | 04 §5 |
-| D2 | Playbook runs are actions | Actions return **only diagnostics and progress text**. They cannot write state or produce values other config can reference. The earlier "linked action" design was removed before 1.14. Action attributes have no `Sensitive`, `Computed`, or `Default`; only `WriteOnly` (framework ≥ 1.17) protects secrets. | Runs stay actions. Results come back through a **data source that reads the ledger/artifacts**. This works one plan late. If any user needs results in the same apply, a companion resource is required (open question Q2). **Every secret attribute on an action must be `WriteOnly`.** | 04 §1, 01 §0 |
+| D2 | Playbook runs are actions | Actions return **only diagnostics and progress text**. They cannot write state or produce values other config can reference. The earlier "linked action" design was removed before 1.14. Action attributes have no `Sensitive`, `Computed`, or `Default`; only `WriteOnly` (framework ≥ 1.17) protects secrets. | Runs stay actions. Results come back through a **data source that reads the lineage/artifacts**. This works one plan late. If any user needs results in the same apply, a companion resource is required (open question Q2). **Every secret attribute on an action must be `WriteOnly`.** | 04 §1, 01 §0 |
 | D3 | Execution through ansible-runner | ansible-runner (2.4.3) and ansible-core (2.22.0) are POSIX-only at import time (`fcntl`, `termios`, `pwd`, fork context, `pexpect.spawn`). | Windows controllers cannot run runner on the host. The provider must speak runner's **`transmit`/`process` stream protocol in Go** and always run `ansible-runner worker` inside the EE (one-shot container or receptor). This is AWX's model. | 02 §0.1, 03 §0 |
-| D4 | Ledger hooks as a runner plugin in the base EE | Runner plugins load in the process that imports `ansible_runner`. In classic `--process-isolation`, runner runs on the host and the image's plugins never fire. Plugins have only `status_handler` and `event_handler`; there is **no `artifacts_handler` plugin hook**. | D3's worker-in-EE model is **required** for the ledger to work. The plugin writes its ledger file into `artifact_dir` from `status_handler` on the terminal status; that file rides back in the artifacts stream. | 02 §0.2–0.3 |
+| D4 | Lineage hooks as a runner plugin in the base EE | Runner plugins load in the process that imports `ansible_runner`. In classic `--process-isolation`, runner runs on the host and the image's plugins never fire. Plugins have only `status_handler` and `event_handler`; there is **no `artifacts_handler` plugin hook**. | D3's worker-in-EE model is **required** for the lineage to work. The plugin writes its lineage file into `artifact_dir` from `status_handler` on the terminal status; that file rides back in the artifacts stream. | 02 §0.2–0.3 |
 | D5 | ansible-builder v3 is the EE schema; PowerShell is an extension | The v3 schema sets `additionalProperties: false`, so it rejects unknown keys. ansible-builder supports **RPM/dnf base images only**. ansible-builder itself is a POSIX Python tool (not tested on Windows). | The PowerShell extension must be **compiled away** into `additional_build_files` plus `append_final` steps before the YAML is written. Base EE images must be UBI/RHEL-family. The provider either reimplements the `ansible-builder create` step in Go or runs it in a container (open question Q4). | 02 §0.5, §2; 03 |
 | D6 | Vault is an ephemeral | Runner leaks environment variables into the `starting` status event, `artifacts/<ident>/command`, and `env.list`. | Ephemeral secrets must reach runner through `env/passwords`, a vault-password file, or the SSH key file, **never through `envvars`**. Set `suppress_env_files`. | 02 §0.4 |
 
 Also relevant to positioning (not a decision, but it moves the goalposts):
 
-- **Upstream has moved.** The official `ansible/terraform-provider-ansible` v1.5.0 (2026-06-17) now muxes SDKv2 with plugin-framework v1.19. It ships an `ansible_playbook_run` **action**, an `ansible_inventory` data source, and ephemeral `ansible_vault`/`ansible_vault_string`. "Actions plus ephemeral vault" no longer differentiates us. What still does: runner job events and artifacts, EE and container execution, receptor, the ledger, Windows controllers, destroy-time runs, structured results, and write-only secrets. (01 §0)
+- **Upstream has moved.** The official `ansible/terraform-provider-ansible` v1.5.0 (2026-06-17) now muxes SDKv2 with plugin-framework v1.19. It ships an `ansible_playbook_run` **action**, an `ansible_inventory` data source, and ephemeral `ansible_vault`/`ansible_vault_string`. "Actions plus ephemeral vault" no longer differentiates us. What still does: runner job events and artifacts, EE and container execution, receptor, the lineage, Windows controllers, destroy-time runs, structured results, and write-only secrets. (01 §0)
 - **marshallford** already has a resource, data source, ephemeral and action, all named `ansible_navigator_run`. It stores private keys, inventory, extra vars and jq results in state. The maintainer has announced a "v1 rewrite" to fix secrets (#116). (05)
 
 ---
@@ -32,7 +32,7 @@ Also relevant to positioning (not a decision, but it moves the goalposts):
 - **Execution target `local` is rejected on native Windows** with a clear plan-time diagnostic. It is not silently remapped. (03 TL;DR; 02 §0.1)
 - On Windows the default target is **`container`**: a one-shot `ansible-runner worker` container from the EE image, through the Docker Engine API (Docker Desktop or the WSL2 engine). **`receptor`** works unchanged, because receptor ships Windows binaries and the work runs on remote POSIX nodes.
 - An opt-in **`wsl`** target is dev-only. Ansible's docs say WSL "is not supported by Ansible and should not be used for production". Defer it to after v1.
-- On POSIX, `local` means `ansible-runner worker` as a host subprocess, fed the same stream. The ledger plugin is then only present if the user has installed it in that Python environment. The provider must report "ledger unavailable" rather than fail.
+- On POSIX, `local` means `ansible-runner worker` as a host subprocess, fed the same stream. The lineage plugin is then only present if the user has installed it in that Python environment. The provider must report "lineage unavailable" rather than fail.
 - All three targets share one wire protocol (`transmit` → `worker` → `process`), so the Go code path is the same everywhere.
 
 Root cause of marshallford's Windows failure, for the record: it shells out to a host `ansible-navigator`/`ansible-playbook`, which cannot run on Windows. Released v0.38.0 also has a `filepath.Clean` bug that mangles container paths, fixed on `main` but unreleased. (05 §4)
@@ -76,12 +76,12 @@ Naming rule: keep `ansible_host` / `ansible_group` type names and top-level shap
 | `ansible_inventory` | data | Parse an existing static or dynamic inventory | `source`; computed `hosts`, `groups` | 04 | v1 |
 | `ansible_content` | resource | Content source axis (local/git/galaxy/tarball), pinned and digested | `source {type, uri, ref, subdir}`, computed `digest`, `resolved_ref` | 01, 05 | v1 |
 | `ansible_requirements` | data | Pure, in-process normalisation of collections, roles, Python, system and PowerShell requirements into canonical files and a hash. Works on Windows. | `collection{}`, `role{}`, `python_package{}`, `system_package{}`, `powershell_module{}`, `galaxy_server{}`, `signature_policy{}`; out `requirements_yml`, `requirements_txt`, `bindep_txt`, `unpinned`, `content_hash` | 03 | v1 |
-| `ansible_execution_environment` | resource | Validates an EE definition (builder v3 plus a `powershell {}` extension, compiled away) and renders the Containerfile and build context for the **Docker provider** to build | `base_image` (RPM-family), `ansible_core`, `ansible_runner`, `requirements` (from `ansible_requirements`), `additional_build_steps`, `powershell {version, repository, modules}`, `include_ledger_plugin`, `include_receptor`; out `context_path`, `containerfile`, `definition_yaml`, `context_sha256` | 01, 02, 03 (`_definition` data variant folded in as a `render_only` mode) | v1 |
+| `ansible_execution_environment` | resource | Validates an EE definition (builder v3 plus a `powershell {}` extension, compiled away) and renders the Containerfile and build context for the **Docker provider** to build | `base_image` (RPM-family), `ansible_core`, `ansible_runner`, `requirements` (from `ansible_requirements`), `additional_build_steps`, `powershell {version, repository, modules}`, `include_lineage_plugin`, `include_receptor`; out `context_path`, `containerfile`, `definition_yaml`, `context_sha256` | 01, 02, 03 (`_definition` data variant folded in as a `render_only` mode) | v1 |
 | `ansible_controller_runtime` | data | Detects and validates the runtime for an execution target (rejects `local` on Windows; probes the container engine and receptor) | `execution_target`; out `os`, `valid`, `reason`, `engine_version` | 03 | v1 |
-| `ansible_playbook_run` | **action** | Runs a playbook: builds the private data dir in memory, sends the transmit stream to `worker` on the target, consumes the stream, streams job events as `SendProgress`, keeps artifacts and the ledger locally, and turns a failure into a diagnostic | `content`, `playbook`, `inventory`, `target {container {image_digest, engine_host} \| receptor {endpoint, node, work_type, tls, sign} \| local}`, `extra_vars` (dynamic), `limit`, `tags`, `skip_tags`, `start_at_task`, `check`, `diff`, `forks`, `verbosity`, `timeouts {idle, job}`, `run_id`, `artifacts_dir`; **write-only** `vault_password`, `become_password`, `ssh_private_key`, `secret_extra_vars` | 01 `ansible_playbook_run`, 02 `ansible_runner_job`, 04 `ansible_playbook`, 05 | v1 |
+| `ansible_playbook_run` | **action** | Runs a playbook: builds the private data dir in memory, sends the transmit stream to `worker` on the target, consumes the stream, streams job events as `SendProgress`, keeps artifacts and the lineage locally, and turns a failure into a diagnostic | `content`, `playbook`, `inventory`, `target {container {image_digest, engine_host} \| receptor {endpoint, node, work_type, tls, sign} \| local}`, `extra_vars` (dynamic), `limit`, `tags`, `skip_tags`, `start_at_task`, `check`, `diff`, `forks`, `verbosity`, `timeouts {idle, job}`, `run_id`, `artifacts_dir`; **write-only** `vault_password`, `become_password`, `ssh_private_key`, `secret_extra_vars` | 01 `ansible_playbook_run`, 02 `ansible_runner_job`, 04 `ansible_playbook`, 05 | v1 |
 | `ansible_adhoc` | action | Single module run (`ansible -m`) through the same engine | `module`, `args`, `pattern`, plus `ansible_playbook_run`'s target and secret attributes | 04 | v1.x |
-| `ansible_run` | data | Bounded read-back of a past run from the ledger and artifacts: status, rc, per-host stats, failed tasks, `set_stats`, optional jq/filtered events (sensitive by default) | `run_id` \| `artifacts_dir`; out `status`, `rc`, `stats`, `changed_hosts`, `failed_hosts`, `artifact_data`, `ledger` | 01 `ansible_run`, 02 `ansible_runner_artifacts`, 05 `ansible_run_ledger` | v1 |
-| `ansible_runs` | list | Enumerates ledger runs (genealogy) for `terraform query` | `playbook`, `status`, `since` | 01, 05 | v1.x |
+| `ansible_run` | data | Bounded read-back of a past run from the lineage and artifacts: status, rc, per-host stats, failed tasks, `set_stats`, optional jq/filtered events (sensitive by default) | `run_id` \| `artifacts_dir`; out `status`, `rc`, `stats`, `changed_hosts`, `failed_hosts`, `artifact_data`, `lineage` | 01 `ansible_run`, 02 `ansible_runner_artifacts`, 05 `ansible_run_lineage` | v1 |
+| `ansible_runs` | list | Enumerates lineage runs (genealogy) for `terraform query` | `playbook`, `status`, `since` | 01, 05 | v1.x |
 | `ansible_host` / `ansible_group` | list | Enumerate from an inventory source for import | `inventory_source`, `pattern` | 04 | v1.x |
 | `ansible_vault` | ephemeral | Decrypt a vault file in memory | `file`, `password` (ephemeral input), `vault_id`; out `data`/`yaml` | 01, 04 | v1 |
 | `ansible_vault_string` | ephemeral | Decrypt an inline `$ANSIBLE_VAULT` string | `content`, `password`, `vault_id`; out `plaintext` | 01 | v1 |
@@ -101,7 +101,7 @@ Naming rule: keep `ansible_host` / `ansible_group` type names and top-level shap
 | `ansible_lifecycle_hook` / `ansible_teardown` | resource | Destroy-time run fallback | — | 01, 05 | **dropped** if the 1.16 floor is accepted (Q1) |
 | `ansible_playbook_run` companion resource | resource | Run whose results land in state in the same apply | — | 04 | **pending** Q2 |
 
-Shared internal packages (not primitives): `runner/stream` (transmit/process codec), `runner/datadir` (private data dir builder), `runner/events` (job_events model), `exec/container` (Docker Engine API one-shot run), `exec/receptor` (receptor control-service client), `ledger` (reader).
+Shared internal packages (not primitives): `runner/stream` (transmit/process codec), `runner/datadir` (private data dir builder), `runner/events` (job_events model), `exec/container` (Docker Engine API one-shot run), `exec/receptor` (receptor control-service client), `lineage` (reader).
 
 ---
 
@@ -121,7 +121,7 @@ flowchart TD
     Events["runner/events"]
     ExecC["exec/container (Engine API)"]
     ExecR["exec/receptor"]
-    Ledger["ledger reader"]
+    Lineage["lineage reader"]
   end
 
   CR["data ansible_controller_runtime"]
@@ -172,9 +172,9 @@ flowchart TD
   ExecC --> Run
   ExecR --> Run
   Run --> Adhoc
-  Run -- "artifacts + ledger file" --> Ledger
-  Ledger --> RunD
-  Ledger --> Runs
+  Run -- "artifacts + lineage file" --> Lineage
+  Lineage --> RunD
+  Lineage --> Runs
   DImg -- "image digest" --> Mods
   Req --> Mods
 ```
@@ -182,10 +182,10 @@ flowchart TD
 Build order (internal → user-facing):
 
 1. `runner/stream`, `runner/datadir`, `runner/events`. Gate: a golden capture of real `ansible-runner transmit | worker` bytes (Q5).
-2. `ansible_requirements`, `ansible_content`, `ansible_execution_environment` → **Docker provider builds the base EE** (with the ledger plugin and receptor). Nothing that executes can be tested end-to-end before this.
+2. `ansible_requirements`, `ansible_content`, `ansible_execution_environment` → **Docker provider builds the base EE** (with the lineage plugin and receptor). Nothing that executes can be tested end-to-end before this.
 3. `ansible_host`, `ansible_group`, `ansible_group_membership`, `ansible_inventory` (independent of 2). The ephemerals (independent).
 4. `exec/container` plus the `ansible_playbook_run` action with the `container` target. Plus `ansible_controller_runtime`.
-5. `ledger` reader plus `data ansible_run`.
+5. `lineage` reader plus `data ansible_run`.
 6. The `local` target (POSIX only); `ansible_adhoc`; `ansible_known_hosts`; list resources; `ansible_modules`.
 7. Receptor: `ansible_receptor_node_config` → **Docker provider deploys the mesh** → `exec/receptor`, `ansible_receptor_mesh`, the signing key, the receptor target.
 
@@ -202,7 +202,7 @@ Docker-provider dependencies: steps 2 (EE build), 4 (image digest; optionally ta
 5. **Golden capture before code.** The runner stream framing (base64 zip followed by JSON lines) and receptor's submit reply shape were read from source, not captured. OK to make "capture real bytes from `ansible-runner transmit | worker`" the first implementation task? (02 "How far I got")
 6. **Who runs the one-shot worker container?** Actions need synchronous stdin/stdout, so the Ansible provider must call the Docker Engine API itself (run only, never build). Does that respect the family's "decoupled" rule, given it is a client dependency and not a provider import? Or must container execution go only through receptor, which the Docker provider deploys? (02 Q8)
 7. **Plan-time execution.** May any data source (`ansible_modules` with scope `image` or `target`, `ansible_drift_check`) start a container or connect to hosts during `plan`? Lane recommendation: allowed only for `ansible_modules`, behind an explicit opt-in; `ansible_drift_check` is deferred. (01 Q3; 03 Q5)
-8. **Ledger on the POSIX `local` target.** The ledger plugin only exists inside our EE. Is it acceptable for `local` runs to have no ledger (with a warning)? Or should the provider require the plugin in the host venv, or forbid `local` altogether and make every target an EE? (02 §0.2)
+8. **Lineage on the POSIX `local` target.** The lineage plugin only exists inside our EE. Is it acceptable for `local` runs to have no lineage (with a warning)? Or should the provider require the plugin in the host venv, or forbid `local` altogether and make every target an EE? (02 §0.2)
 9. **Provider name collision with upstream.** Both providers want type names like `ansible_host`, `ansible_inventory` and `ansible_playbook_run`. Keeping `ansible_host`/`ansible_group` keeps `cloud.terraform` working, but users cannot easily install both providers under the local name `ansible`. Accept the collision (we are a replacement), or choose a distinct prefix and give up cloud.terraform compatibility? (01 §2.3)
 10. **Windows-target connection default.** Lane 3 recommends `psrp` first, `ssh` second (Server 2022+, OpenSSH ≥ 7.9), and `winrm` legacy only. This ordering is the lane's judgment; the Ansible docs do not rank the plugins. Confirm? (03 §3)
 11. **PowerShell modules on targets.** No Ansible module uses PSResourceGet: `community.windows.win_psmodule` is PowerShellGet v2 only. Ship a provider-owned collection or role that wraps `Install-PSResource` through `ansible.windows.win_powershell`? (03 TL;DR)

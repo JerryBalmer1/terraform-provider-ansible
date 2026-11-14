@@ -31,7 +31,7 @@ internal/runner/stream        transmit/worker/process stream codec      (stream_
 internal/runner/datadir       in-memory private data dir                 (datadir_contract.go)
 internal/runner/events        job_events and status model                (events_contract.go)
 internal/exec                 execution targets: container, local, receptor (target_contract.go)
-internal/ledger               run ledger reader and runner plugin files  (ledger_contract.go)
+internal/lineage               run lineage reader and runner plugin files  (lineage_contract.go)
 docs/                         tfplugindocs output, plus research/ and experiments/ (hand-written)
 examples/                     provider/provider.tf, resources/<type>/resource.tf, data-sources/..., actions/...
 templates/                    generic tfplugindocs templates (index, resources, data-sources)

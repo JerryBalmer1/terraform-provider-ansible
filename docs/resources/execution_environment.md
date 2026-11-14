@@ -4,7 +4,7 @@ page_title: "ansible_execution_environment Resource - ansible"
 subcategory: ""
 description: |-
   Renders an execution environment (EE) build context: the Containerfile and _build/ directory that ansible-builder create (3.2.0, definition version 3) would write, generated in Go so it works on Windows. The provider never builds the image: point the Docker provider's image build at context_path (with dockerfile = "Containerfile") and use context_sha256 as its rebuild trigger.
-  On top of builder v3 it compiles three extensions away into plain additional_build_files and additional_build_steps.append_final, so definition_yaml is a pure v3 definition: powershell (pinned PowerShell plus PSResourceGet modules), include_ledger_plugin (the provider's ansible-runner ledger plugin) and include_receptor (a pinned receptor binary).
+  On top of builder v3 it compiles three extensions away into plain additional_build_files and additional_build_steps.append_final, so definition_yaml is a pure v3 definition: powershell (pinned PowerShell plus PSResourceGet modules), include_lineage_plugin (the provider's ansible-runner lineage plugin) and include_receptor (a pinned receptor binary).
   Outputs are computed at plan time from local inputs only (no network). Base images must be RPM/dnf based, as ansible-builder requires; UBI 9 (registry.access.redhat.com/ubi9/ubi) is the tested family.
 ---
 
@@ -12,7 +12,7 @@ description: |-
 
 Renders an execution environment (EE) build context: the `Containerfile` and `_build/` directory that `ansible-builder create` (3.2.0, definition version 3) would write, generated in Go so it works on Windows. The provider never builds the image: point the Docker provider's image build at `context_path` (with `dockerfile = "Containerfile"`) and use `context_sha256` as its rebuild trigger.
 
-On top of builder v3 it compiles three extensions away into plain `additional_build_files` and `additional_build_steps.append_final`, so `definition_yaml` is a pure v3 definition: `powershell` (pinned PowerShell plus PSResourceGet modules), `include_ledger_plugin` (the provider's ansible-runner ledger plugin) and `include_receptor` (a pinned receptor binary).
+On top of builder v3 it compiles three extensions away into plain `additional_build_files` and `additional_build_steps.append_final`, so `definition_yaml` is a pure v3 definition: `powershell` (pinned PowerShell plus PSResourceGet modules), `include_lineage_plugin` (the provider's ansible-runner lineage plugin) and `include_receptor` (a pinned receptor binary).
 
 Outputs are computed at plan time from local inputs only (no network). Base images must be RPM/dnf based, as ansible-builder requires; UBI 9 (`registry.access.redhat.com/ubi9/ubi`) is the tested family.
 
@@ -55,7 +55,7 @@ resource "ansible_execution_environment" "base" {
     modules_json = data.ansible_requirements.ee.powershell_modules_json
   }
 
-  include_ledger_plugin = true
+  include_lineage_plugin = true
   include_receptor      = true
 
   additional_build_steps = {
@@ -88,12 +88,12 @@ resource "docker_image" "ee" {
 ### Optional
 
 - `additional_build_files` (Attributes List) `additional_build_files`: files copied into `_build/<dest>/` for `COPY` steps. Relative `src` globs resolve against Terraform's working directory; prefer `"${path.module}/files/*.cfg"`. (see [below for nested schema](#nestedatt--additional_build_files))
-- `additional_build_steps` (Attributes) `additional_build_steps`. `append_final` runs as root before the image's `USER`; provider extension steps (PowerShell, receptor, ledger plugin) come first in it. Do not put `USER` directives here. (see [below for nested schema](#nestedatt--additional_build_steps))
+- `additional_build_steps` (Attributes) `additional_build_steps`. `append_final` runs as root before the image's `USER`; provider extension steps (PowerShell, receptor, lineage plugin) come first in it. Do not put `USER` directives here. (see [below for nested schema](#nestedatt--additional_build_steps))
 - `build_arg_defaults` (Map of String) `build_arg_defaults`: keys `ANSIBLE_GALAXY_CLI_COLLECTION_OPTS`, `ANSIBLE_GALAXY_CLI_ROLE_OPTS`, `PKGMGR_PRESERVE_CACHE`.
 - `context_path` (String) Directory to render into. The provider owns `Containerfile` and `_build/` there and replaces them on every change; other files are left alone. Default `<user cache dir>/terraform-provider-ansible/ee/<first 16 hex of context_sha256>`. Null when `render_only` is set and no path is given.
 - `exclude` (Attributes) `dependencies.exclude`: drop requirements that collections declare. (see [below for nested schema](#nestedatt--exclude))
 - `galaxy_signatures` (Attributes) Collection signature verification in the galaxy stage (ansible-builder's `--galaxy-*` flags). Without it, verification is disabled. (see [below for nested schema](#nestedatt--galaxy_signatures))
-- `include_ledger_plugin` (Boolean) Install the provider's ansible-runner ledger plugin (copied to `_build/ledger_plugin/`, then `pip install`ed in the final stage). Runs read their ledger from it. Default `false`.
+- `include_lineage_plugin` (Boolean) Install the provider's ansible-runner lineage plugin (copied to `_build/lineage_plugin/`, then `pip install`ed in the final stage). Runs read their lineage from it. Default `false`.
 - `include_receptor` (Boolean) Install receptor 1.6.9 (`/usr/bin/receptor`, from the ansible/receptor GitHub release, sha256-checked) so the image can run as a receptor worker node. Default `false`.
 - `options` (Attributes) v3 `options`. Unset values take ansible-builder's defaults. (see [below for nested schema](#nestedatt--options))
 - `powershell` (Attributes) Provider extension: install PowerShell (portable glibc build from the GitHub release, sha256-checked) and modules with PSResourceGet `Install-PSResource -Scope AllUsers`. Compiled to `_build/tf-ee/powershell/` plus two `append_final` steps. (see [below for nested schema](#nestedatt--powershell))

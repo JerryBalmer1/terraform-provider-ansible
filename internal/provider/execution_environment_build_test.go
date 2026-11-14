@@ -14,7 +14,7 @@ import (
 
 // TestExecutionEnvironmentDockerBuild builds a real image from a rendered
 // context (UBI 9, Python 3.12, a collection, PowerShell plus a module,
-// receptor and a stand-in ledger plugin) and probes it. Opt-in:
+// receptor and a stand-in lineage plugin) and probes it. Opt-in:
 // ANSIBLE_EE_BUILD=1. Needs docker and network access
 // (registry.access.redhat.com, PyPI, Galaxy, GitHub releases, PSGallery).
 // Takes several minutes.
@@ -28,13 +28,13 @@ requires = ["setuptools>=61"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "tf-ledger-standin"
+name = "tf-lineage-standin"
 version = "0.0.1"
 
 [project.entry-points."ansible_runner.plugins"]
-tf_ledger_standin = "tf_ledger_standin"
+tf_lineage_standin = "tf_lineage_standin"
 `)},
-		"tf_ledger_standin/__init__.py": {Data: []byte("def status_handler(runner_config, status_data):\n    pass\n\n\ndef event_handler(runner_config, event_data):\n    pass\n")},
+		"tf_lineage_standin/__init__.py": {Data: []byte("def status_handler(runner_config, status_data):\n    pass\n\n\ndef event_handler(runner_config, event_data):\n    pass\n")},
 	}
 	req, err := renderRequirements(requirementsInput{
 		Collections: []reqCollection{{Name: "ansible.posix", Version: "==2.0.0"}},
@@ -54,7 +54,7 @@ tf_ledger_standin = "tf_ledger_standin"
 		RequirementsTXT:  req.RequirementsTXT,
 		BindepTXT:        req.BindepTXT,
 		PowerShell:       &eePowerShell{Modules: []eePSModule{{Name: "Pester", Version: "[5.0.0,6.0.0)"}}},
-		IncludeLedger:    true,
+		IncludeLineage:   true,
 		IncludeReceptor:  true,
 	}
 	def, opts, _, err := compileEE(spec, func() (fs.FS, error) { return plugin, nil })
@@ -86,7 +86,7 @@ id -u
 ansible --version | head -1
 ansible-runner --version
 ansible-galaxy collection list ansible.posix | tail -1
-/usr/bin/python3.12 -c "import jmespath, tf_ledger_standin; print('python deps ok')"
+/usr/bin/python3.12 -c "import jmespath, tf_lineage_standin; print('python deps ok')"
 /usr/bin/python3.12 -c "from importlib.metadata import entry_points; print(sorted(e.name for e in entry_points(group='ansible_runner.plugins')))"
 receptor --version
 ssh -V 2>&1
@@ -96,7 +96,7 @@ pwsh -NoLogo -NoProfile -Command '$PSVersionTable.PSVersion.ToString(); (Get-Ins
 	// for the non-root UID, as it does for real runs.
 	out := run("run", "--rm", tag, "/bin/bash", "-c", probe)
 	t.Logf("probe:\n%s", out)
-	for _, want := range []string{"1000", "ansible [core 2.18.6]", "2.4.1", "ansible.posix 2.0.0", "python deps ok", "tf_ledger_standin", eeReceptorVersion, "OpenSSH", eePwshDefaultVersion, "5."} {
+	for _, want := range []string{"1000", "ansible [core 2.18.6]", "2.4.1", "ansible.posix 2.0.0", "python deps ok", "tf_lineage_standin", eeReceptorVersion, "OpenSSH", eePwshDefaultVersion, "5."} {
 		if !strings.Contains(out, want) {
 			t.Errorf("probe output lacks %q", want)
 		}

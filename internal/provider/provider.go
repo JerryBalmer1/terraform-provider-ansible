@@ -2,9 +2,10 @@
 // terraform-plugin-framework (protocol 6, no mux).
 //
 // Registration is split by lane so each lane owns the file that lists its
-// types: content* in requirements_register.go (Lane C), inventory* in
-// host_register.go (Lane D), run* in run_register.go (Lane E). provider.go
-// only concatenates them.
+// types: content* in requirements_register.go, inventory* in host_register.go,
+// run* in run_register.go, receptor* in receptor_register.go, adhoc* (and
+// the other pass-2 primitives) in adhoc_register.go. provider.go only
+// concatenates them.
 package provider
 
 import (
@@ -13,6 +14,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/action"
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
 	"github.com/hashicorp/terraform-plugin-framework/ephemeral"
+	"github.com/hashicorp/terraform-plugin-framework/function"
 	"github.com/hashicorp/terraform-plugin-framework/list"
 	"github.com/hashicorp/terraform-plugin-framework/provider"
 	"github.com/hashicorp/terraform-plugin-framework/provider/schema"
@@ -24,6 +26,7 @@ var (
 	_ provider.ProviderWithActions            = (*ansibleProvider)(nil)
 	_ provider.ProviderWithListResources      = (*ansibleProvider)(nil)
 	_ provider.ProviderWithEphemeralResources = (*ansibleProvider)(nil)
+	_ provider.ProviderWithFunctions          = (*ansibleProvider)(nil)
 )
 
 type ansibleProvider struct {
@@ -72,6 +75,7 @@ func (p *ansibleProvider) Resources(_ context.Context) []func() resource.Resourc
 	var out []func() resource.Resource
 	out = append(out, contentResources()...)
 	out = append(out, inventoryResources()...)
+	out = append(out, adhocResources()...)
 	return out
 }
 
@@ -80,20 +84,31 @@ func (p *ansibleProvider) DataSources(_ context.Context) []func() datasource.Dat
 	out = append(out, contentDataSources()...)
 	out = append(out, inventoryDataSources()...)
 	out = append(out, runDataSources()...)
+	out = append(out, receptorDataSources()...)
+	out = append(out, adhocDataSources()...)
 	return out
 }
 
 func (p *ansibleProvider) EphemeralResources(_ context.Context) []func() ephemeral.EphemeralResource {
-	return inventoryEphemeralResources()
+	return append(inventoryEphemeralResources(), receptorEphemeralResources()...)
 }
 
 // Actions are invoked by Terraform 1.14+; this provider supports 1.16+.
 func (p *ansibleProvider) Actions(_ context.Context) []func() action.Action {
-	return runActions()
+	return append(runActions(), adhocActions()...)
 }
 
-// ListResources is empty in build pass 1 (ansible_runs, ansible_host and
-// ansible_group list resources come in pass 2).
+// ListResources serve `terraform query` (Terraform-only): ansible_runs,
+// ansible_host, ansible_group, ansible_receptor_work_units.
 func (p *ansibleProvider) ListResources(_ context.Context) []func() list.ListResource {
-	return []func() list.ListResource{}
+	out := []func() list.ListResource{}
+	out = append(out, runListResources()...)
+	out = append(out, adhocListResources()...)
+	out = append(out, receptorListResources()...)
+	return out
+}
+
+// Functions are pure provider-defined functions (ssh_known_host, ssh_args).
+func (p *ansibleProvider) Functions(_ context.Context) []func() function.Function {
+	return adhocFunctions()
 }

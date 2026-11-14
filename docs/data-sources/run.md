@@ -3,18 +3,18 @@
 page_title: "ansible_run Data Source - ansible"
 subcategory: ""
 description: |-
-  Reads back a past ansible_playbook_run from its artifacts on this controller: status, rc, per-host stats and host lists from the run ledger (ledger.json, written by the provider's runner plugin). Without a ledger it rebuilds the same fields from runner's status and rc files and job_events.
+  Reads back a past ansible_playbook_run from its artifacts on this controller: status, rc, per-host stats and host lists from the run lineage record (lineage.json, written by the provider's runner plugin). Without a lineage record it rebuilds the same fields from runner's status and rc files and job_events.
   Data sources read during plan, before actions run, so this shows the run from the previous apply. A run that does not exist yet is not an error: found is false and the other outputs are null.
-  Outputs derived from event content (ledger, artifact_data, query_result) are sensitive, because tasks can put secrets in messages and set_stats. Wrap them in nonsensitive() when you know they are safe.
+  Outputs derived from event content (lineage, artifact_data, query_result) are sensitive, because tasks can put secrets in messages and set_stats. Wrap them in nonsensitive() when you know they are safe.
 ---
 
 # ansible_run (Data Source)
 
-Reads back a past `ansible_playbook_run` from its artifacts on this controller: status, rc, per-host stats and host lists from the run ledger (`ledger.json`, written by the provider's runner plugin). Without a ledger it rebuilds the same fields from runner's `status` and `rc` files and `job_events`.
+Reads back a past `ansible_playbook_run` from its artifacts on this controller: status, rc, per-host stats and host lists from the run lineage record (`lineage.json`, written by the provider's runner plugin). Without a lineage record it rebuilds the same fields from runner's `status` and `rc` files and `job_events`.
 
 Data sources read during plan, before actions run, so this shows the run from the **previous** apply. A run that does not exist yet is not an error: `found` is false and the other outputs are null.
 
-Outputs derived from event content (`ledger`, `artifact_data`, `query_result`) are sensitive, because tasks can put secrets in messages and `set_stats`. Wrap them in `nonsensitive()` when you know they are safe.
+Outputs derived from event content (`lineage`, `artifact_data`, `query_result`) are sensitive, because tasks can put secrets in messages and `set_stats`. Wrap them in `nonsensitive()` when you know they are safe.
 
 ## Example Usage
 
@@ -56,8 +56,8 @@ output "site_changed_hosts" {
 - `failed_hosts` (List of String) Hosts with at least one failed task.
 - `finished` (String) End time (RFC 3339).
 - `found` (Boolean) Whether the run's artifacts exist.
-- `ledger` (String, Sensitive) The whole ledger as JSON, including `failed_tasks` (host, task, bounded message). Sensitive.
-- `ledger_source` (String) `plugin` (ledger.json) or `artifacts` (rebuilt).
+- `lineage` (String, Sensitive) The whole lineage as JSON, including `failed_tasks` (host, task, bounded message). Sensitive.
+- `lineage_source` (String) `plugin` (lineage.json) or `artifacts` (rebuilt).
 - `playbook` (String) Playbook path relative to the project.
 - `query_result` (String, Sensitive) JSON array of the values `query` emitted (null without `query`). Capped at 1 MiB. Sensitive.
 - `rc` (Number) ansible-playbook exit code (254 on timeout or cancel).

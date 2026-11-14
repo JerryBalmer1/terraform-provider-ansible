@@ -1,4 +1,4 @@
-"""ansible-runner plugin that writes ledger.json for terraform-provider-ansible.
+"""ansible-runner plugin that writes lineage.json for terraform-provider-ansible.
 
 ansible-runner loads every entry point in the ``ansible_runner.plugins`` group
 when it is imported, and calls two module-level hooks:
@@ -7,15 +7,15 @@ when it is imported, and calls two module-level hooks:
 * ``status_handler(runner_config, status_data)`` for every status change.
 
 On a terminal status (successful, failed, timeout, canceled, error) this
-plugin writes ``ledger.json`` into ``runner_config.artifact_dir``. In
+plugin writes ``lineage.json`` into ``runner_config.artifact_dir``. In
 ``ansible-runner worker`` mode the runner streams the artifact dir back after
-the final status callback, so the ledger rides back to the provider with the
+the final status callback, so the lineage rides back to the provider with the
 other artifacts.
 
-The ledger never holds secrets on purpose: it records counts, host names, task
+The lineage never holds secrets on purpose: it records counts, host names, task
 names, and a bounded failure message per failed host. Runner raises any
 exception from a plugin straight into the run, so both hooks swallow their own
-errors: a broken ledger must never fail a playbook run.
+errors: a broken lineage must never fail a playbook run.
 """
 
 import datetime
@@ -26,8 +26,8 @@ import threading
 
 __all__ = ["event_handler", "status_handler"]
 
-LEDGER_VERSION = 1
-FILE_NAME = "ledger.json"
+LINEAGE_VERSION = 1
+FILE_NAME = "lineage.json"
 RUN_ID_ENV = "ANSIBLE_TF_RUN_ID"
 TERMINAL = frozenset(("successful", "failed", "timeout", "canceled", "error"))
 COUNTERS = (
@@ -133,7 +133,7 @@ def _runner_rc():
     """Best effort: the Runner sets self.rc before its final status_callback.
 
     Runner passes only (runner_config, status_data) to plugins, so look one or
-    two frames up for the Runner object. ledger.Read in the provider replaces
+    two frames up for the Runner object. lineage.Read in the provider replaces
     this value with the rc artifact file whenever that file exists.
     """
     try:
@@ -192,11 +192,11 @@ def _status(runner_config, status_data):
         artifact_dir = getattr(runner_config, "artifact_dir", None)
         if not artifact_dir:
             return
-        ledger = _ledger(runner_config, ident, status, run)
-    _write(artifact_dir, ledger)
+        lineage = _lineage(runner_config, ident, status, run)
+    _write(artifact_dir, lineage)
 
 
-def _ledger(runner_config, ident, status, run):
+def _lineage(runner_config, ident, status, run):
     raw = run["stats"] or {}
     hosts = set()
     for key in raw:
@@ -208,7 +208,7 @@ def _ledger(runner_config, ident, status, run):
     if not isinstance(playbook, str):
         playbook = ""
     return {
-        "ledger_version": LEDGER_VERSION,
+        "lineage_version": LINEAGE_VERSION,
         "source": "plugin",
         "run_id": _run_id(runner_config, ident),
         "ident": ident,
@@ -227,11 +227,11 @@ def _ledger(runner_config, ident, status, run):
     }
 
 
-def _write(artifact_dir, ledger):
+def _write(artifact_dir, lineage):
     os.makedirs(artifact_dir, exist_ok=True)
     path = os.path.join(artifact_dir, FILE_NAME)
     tmp = path + ".tmp"
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as f:
-        json.dump(ledger, f, default=str, sort_keys=True)
+        json.dump(lineage, f, default=str, sort_keys=True)
     os.replace(tmp, path)

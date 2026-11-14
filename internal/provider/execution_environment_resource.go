@@ -21,7 +21,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
 	"github.com/JerryBalmer1/terraform-provider-ansible/internal/builder"
-	"github.com/JerryBalmer1/terraform-provider-ansible/internal/ledger"
+	"github.com/JerryBalmer1/terraform-provider-ansible/internal/lineage"
 )
 
 var (
@@ -30,16 +30,16 @@ var (
 )
 
 // NewExecutionEnvironmentResource is the ansible_execution_environment
-// resource, wired to the ledger plugin shipped with this provider.
+// resource, wired to the lineage plugin shipped with this provider.
 func NewExecutionEnvironmentResource() resource.Resource {
-	return &eeResource{pluginFiles: func() (fs.FS, error) { return eeLedgerPluginFiles() }}
+	return &eeResource{pluginFiles: func() (fs.FS, error) { return eeLineagePluginFiles() }}
 }
 
-// eeLedgerPluginFiles is the ledger plugin source; tests replace it.
-var eeLedgerPluginFiles = ledger.PluginFiles
+// eeLineagePluginFiles is the lineage plugin source; tests replace it.
+var eeLineagePluginFiles = lineage.PluginFiles
 
 type eeResource struct {
-	// pluginFiles supplies the ledger plugin tree (injected for tests).
+	// pluginFiles supplies the lineage plugin tree (injected for tests).
 	pluginFiles func() (fs.FS, error)
 }
 
@@ -56,7 +56,7 @@ type eeModel struct {
 	Options              *eeOptionsModel      `tfsdk:"options"`
 	GalaxySignatures     *eeGalaxySigModel    `tfsdk:"galaxy_signatures"`
 	PowerShell           *eePowerShellModel   `tfsdk:"powershell"`
-	IncludeLedgerPlugin  types.Bool           `tfsdk:"include_ledger_plugin"`
+	IncludeLineagePlugin types.Bool           `tfsdk:"include_lineage_plugin"`
 	IncludeReceptor      types.Bool           `tfsdk:"include_receptor"`
 	ContextPath          types.String         `tfsdk:"context_path"`
 	RenderOnly           types.Bool           `tfsdk:"render_only"`
@@ -163,8 +163,8 @@ func (r *eeResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *r
 			"(with `dockerfile = \"Containerfile\"`) and use `context_sha256` as its rebuild trigger.\n\n" +
 			"On top of builder v3 it compiles three extensions away into plain `additional_build_files` and " +
 			"`additional_build_steps.append_final`, so `definition_yaml` is a pure v3 definition: `powershell` " +
-			"(pinned PowerShell plus PSResourceGet modules), `include_ledger_plugin` (the provider's ansible-runner " +
-			"ledger plugin) and `include_receptor` (a pinned receptor binary).\n\n" +
+			"(pinned PowerShell plus PSResourceGet modules), `include_lineage_plugin` (the provider's ansible-runner " +
+			"lineage plugin) and `include_receptor` (a pinned receptor binary).\n\n" +
 			"Outputs are computed at plan time from local inputs only (no network). Base images must be RPM/dnf " +
 			"based, as ansible-builder requires; UBI 9 (`registry.access.redhat.com/ubi9/ubi`) is the tested family.",
 		Attributes: map[string]schema.Attribute{
@@ -201,7 +201,7 @@ func (r *eeResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *r
 				}},
 			"additional_build_steps": schema.SingleNestedAttribute{Optional: true,
 				MarkdownDescription: "`additional_build_steps`. `append_final` runs as root before the image's `USER`; provider extension steps " +
-					"(PowerShell, receptor, ledger plugin) come first in it. Do not put `USER` directives here.",
+					"(PowerShell, receptor, lineage plugin) come first in it. Do not put `USER` directives here.",
 				Attributes: stepAttrs},
 			"additional_build_files": schema.ListNestedAttribute{Optional: true,
 				MarkdownDescription: "`additional_build_files`: files copied into `_build/<dest>/` for `COPY` steps. Relative `src` globs resolve " +
@@ -261,9 +261,9 @@ func (r *eeResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *r
 						}}},
 					"modules_json": eeOptStr("Additional modules as JSON, in the `data.ansible_requirements.powershell_modules_json` format."),
 				}},
-			"include_ledger_plugin": schema.BoolAttribute{Optional: true, Computed: true, Default: booldefault.StaticBool(false),
-				MarkdownDescription: "Install the provider's ansible-runner ledger plugin (copied to `_build/ledger_plugin/`, then `pip install`ed in the final stage). " +
-					"Runs read their ledger from it. Default `false`."},
+			"include_lineage_plugin": schema.BoolAttribute{Optional: true, Computed: true, Default: booldefault.StaticBool(false),
+				MarkdownDescription: "Install the provider's ansible-runner lineage plugin (copied to `_build/lineage_plugin/`, then `pip install`ed in the final stage). " +
+					"Runs read their lineage from it. Default `false`."},
 			"include_receptor": schema.BoolAttribute{Optional: true, Computed: true, Default: booldefault.StaticBool(false),
 				MarkdownDescription: "Install receptor " + eeReceptorVersion + " (`/usr/bin/receptor`, from the ansible/receptor GitHub release, sha256-checked) so the image can run as a receptor worker node. Default `false`."},
 			"context_path": schema.StringAttribute{Optional: true, Computed: true,
@@ -292,7 +292,7 @@ func (r *eeResource) spec(m *eeModel) (eeSpec, error) {
 		BaseImage:       m.BaseImage.ValueString(),
 		AnsibleCore:     m.AnsibleCore.ValueString(),
 		AnsibleRunner:   m.AnsibleRunner.ValueString(),
-		IncludeLedger:   m.IncludeLedgerPlugin.ValueBool(),
+		IncludeLineage:  m.IncludeLineagePlugin.ValueBool(),
 		IncludeReceptor: m.IncludeReceptor.ValueBool(),
 		Steps:           map[string][]string{},
 	}
@@ -495,7 +495,7 @@ func (r *eeResource) apply(ctx context.Context, plan *eeModel, diags *diag.Diagn
 		diags.AddError("Execution environment inputs changed during apply",
 			"The build context rendered at apply time differs from the one planned (context_sha256 "+planned.ValueString()+
 				" planned, "+plan.ContextSHA256.ValueString()+" now). A file it reads (additional_build_files, the galaxy keyring "+
-				"or the ledger plugin) changed after the plan. Run terraform plan again.")
+				"or the lineage plugin) changed after the plan. Run terraform plan again.")
 		return
 	}
 	if plan.ContextPath.IsUnknown() || plan.ContextPath.IsNull() {
