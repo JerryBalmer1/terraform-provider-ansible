@@ -1,5 +1,7 @@
 # Invoke-Build tasks for Windows, where make is not installed: the same commands as the
 # GNUmakefile targets build, lint, test, docs and testacc. Adapted from terraform-provider-gns3.
+# Tasks: Build, Lint, Test (default: all three), Sdk (vet, lint, tests and schema drift for the
+# sdk/ module; Lint and Test depend on it), Docs, Install, Validate, TestAcc, EEImage.
 # InvokeBuild must already be installed (Install-Module InvokeBuild -Scope CurrentUser); this
 # script never installs anything when it is loaded.
 [CmdletBinding()]
@@ -11,7 +13,11 @@ param(
     # TestAcc: an EE image for TestAccPlaybookRunE2EContainer (sets ANSIBLE_E2E_IMAGE).
     # Empty skips that test.
     [string]
-    $E2EImage = ''
+    $E2EImage = '',
+
+    # EEImage: the tag for the test EE image built from internal/lineage/plugin/testee/Containerfile.
+    [string]
+    $EEImageTag = 'tfansible-test-ee:dev'
 )
 
 # Same pin as the GNUmakefile and CI.
@@ -89,12 +95,24 @@ task Build {
     Invoke-Native go build, -o, ., .
 }
 
+# The public sdk/ module (its own go.mod, joined through go.work): go vet, golangci-lint with the
+# root .golangci.yml, unit tests, then TestSchemaDrift on its own so schema/ drift is visible.
+# The root module's ./... does not reach into sdk/. Lint and Test depend on it; Invoke-Build runs
+# it once per build.
+task Sdk {
+    Invoke-Native go '-C', sdk, vet, ./...
+    Invoke-Native go '-C', sdk, run, $GolangciLint, run, --config, ../.golangci.yml, ./...
+    Invoke-Native go '-C', sdk, test, ./..., -count=1
+    Invoke-Native go '-C', sdk, test, ./internal/schemagen, -run, TestSchemaDrift, -count=1, -v
+    Write-Host 'sdk: go vet, golangci-lint, tests and schema drift are clean.' -ForegroundColor Green
+}
+
 # Unit tests. terraform-plugin-testing gets the binary Resolve-Terraform finds.
-task Test {
+task Test Sdk, {
     Use-Terraform { Invoke-Native go test, ./..., -count=1, -timeout, 10m }
 }
 
-task Lint {
+task Lint Sdk, {
     Invoke-Native go vet, ./...
     Invoke-Native go run, $GolangciLint, run, ./...
     # Tracked and untracked-but-not-ignored .go files only, so agent worktrees under
@@ -204,6 +222,17 @@ task TestAcc {
             if ($null -eq $savedImage) { Remove-Item Env:ANSIBLE_E2E_IMAGE -ErrorAction SilentlyContinue } else { $env:ANSIBLE_E2E_IMAGE = $savedImage }
         }
     }
+}
+
+# Builds the test EE image for TestAccPlaybookRunE2EContainer from
+# internal/lineage/plugin/testee/Containerfile, with internal/lineage as the build context. The
+# version pins are ARGs in the Containerfile. Opt-in: TestAcc does not depend on it; pass the tag
+# to TestAcc -E2EImage.
+task EEImage {
+    Invoke-Native docker build, -f, internal/lineage/plugin/testee/Containerfile, -t, $EEImageTag, internal/lineage
+    $id = docker image inspect --format '{{.Id}}' $EEImageTag
+    if ($LASTEXITCODE -ne 0) { throw "docker image inspect $EEImageTag failed with exit code $LASTEXITCODE" }
+    Write-Host "Built $EEImageTag ($id). Run: Invoke-Build TestAcc -E2EImage $EEImageTag" -ForegroundColor Green
 }
 
 task . Build, Lint, Test

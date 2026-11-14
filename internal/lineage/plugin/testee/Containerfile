@@ -1,0 +1,28 @@
+# Test execution environment for TestAccPlaybookRunE2EContainer only; not a user EE.
+# Users build EEs with ansible_execution_environment (include_lineage_plugin = true).
+#
+# ansible-core and ansible-runner on UBI 9 Python 3.12, plus the provider's lineage plugin
+# (../ansible_runner_lineage), with a world-writable /runner for the worker's private data dir.
+#
+# Build (from the repo root; the build context is internal/lineage so COPY plugin works):
+#   Invoke-Build EEImage                      # tags tfansible-test-ee:dev
+#   Invoke-Build TestAcc -E2EImage tfansible-test-ee:dev
+# The pins below are build ARGs; override them with docker build --build-arg.
+
+ARG BASE_IMAGE=registry.access.redhat.com/ubi9/python-312
+FROM ${BASE_IMAGE}
+
+ARG ANSIBLE_CORE_VERSION=2.18.6
+ARG ANSIBLE_RUNNER_VERSION=2.4.3
+
+USER 0
+RUN pip install -q --disable-pip-version-check \
+        ansible-core==${ANSIBLE_CORE_VERSION} \
+        ansible-runner==${ANSIBLE_RUNNER_VERSION} \
+        setuptools
+COPY plugin /tmp/plugin
+RUN pip install -q --disable-pip-version-check --no-build-isolation /tmp/plugin \
+    && rm -rf /tmp/plugin \
+    && mkdir -p /runner \
+    && chmod 0777 /runner
+USER 1001

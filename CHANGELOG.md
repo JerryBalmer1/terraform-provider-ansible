@@ -19,3 +19,43 @@ First build pass.
 Second build pass.
 
 - Renamed the run "ledger" to "lineage" throughout: `internal/lineage`, `lineage.json`, the `ansible_runner_lineage` plugin, `include_lineage_plugin`, and `data "ansible_run"` outputs `lineage`, `lineage_source` (and `ansible_controller_runtime.lineage_plugin`).
+- `exec.Target` gained `Cancel(ctx, rootRunID)`, `RunOpts.Labels` and the lineage vocabulary (`exec.Lineage`, `tfansible.*` labels, `tfansible_*` extra variables). Placeholder registrations for ad-hoc and receptor, a `tfansible.harness` collection skeleton embedded by `collections/`, and a receptor contract.
+- `.build.ps1`: gofmt checks only tracked and untracked-but-not-ignored `.go` files, so `.claude/worktrees/` is skipped; Lint runs `terraform fmt -check` over `examples/` and `stacks/`; new `Validate` task.
+- Fixed the alignment in the `ansible_execution_environment` example.
+
+Breaking:
+
+- The runner plugin is now `ansible_runner_lineage` (package `ansible-runner-lineage`, entry point `terraform_lineage`). EEs built with the old `ansible_runner_ledger` plugin no longer write a record the provider reads; rebuild them.
+- `ansible_execution_environment.include_ledger_plugin` is now `include_lineage_plugin`; `data "ansible_run"` outputs `ledger`, `ledger_source` are now `lineage`, `lineage_source`; `ansible_controller_runtime.ledger_plugin` is now `lineage_plugin`. Run records are `lineage.json`, not `ledger.json`.
+
+Stacks and SDK.
+
+- `stacks/local`: an end-to-end stack on one Docker host. Pinned Galaxy content through `data "ansible_requirements"`, an EE built from `ansible_execution_environment` with `docker_image`, `for_each` SSH target containers, inventory, and `action "ansible_playbook_run"`. Uses the JerryBalmer1/docker provider through dev overrides.
+- `Cancel` for the container target (stop and force-remove every worker container labelled `tfansible.root_run_id`) and the local target (SIGTERM, then SIGKILL, to the worker process groups this provider process started). Both are idempotent.
+- `lineage.Tree` walks a run and its children from their `lineage.json` records. A missing child is kept as a placeholder; cycles, duplicates and run ids that escape the artifacts root fail the walk.
+- `ansible_playbook_run` labels every worker with its lineage as a root run, and cancels the target by root run id when the run times out or Terraform cancels it. A failed cancel is a warning.
+- Public `sdk/` module (its own `go.mod`; imports nothing from `internal/`): `sdk/event` (versioned event envelope with per-kind payloads: plan, stage, run, play, task, spawn), `sdk/lineage` (composite run tree), `sdk/plan` (plan types and validation). JSON Schemas under `schema/` are generated from the types (`go -C sdk generate ./`); `TestSchemaDrift` fails when they disagree.
+- `.build.ps1`: `Install` task (`go install` for this provider and the sibling `terraform-provider-docker`); `Validate` runs `Install` first and renders each stack's `dev.tfrc` from `dev.tfrc.tmpl`; `TestAcc -E2EImage <image>` sets `ANSIBLE_E2E_IMAGE`.
+
+Breaking:
+
+- `Validate` is no longer part of the default `Invoke-Build` task. `stacks/*/dev.tfrc` is gitignored and rendered from the committed `dev.tfrc.tmpl`; a hand-made `dev.tfrc` is overwritten.
+- `TestPlaybookRunE2EContainer` is now `TestAccPlaybookRunE2EContainer`, so `-run TestAcc` (`make testacc`, `Invoke-Build TestAcc`) picks it up.
+
+SDK wiring and run events.
+
+- `go.work` (`use . ./sdk`); the root module requires `github.com/JerryBalmer1/terraform-provider-ansible/sdk` with `replace => ./sdk`.
+- `internal/lineage/plugin/testee/Containerfile`: recipe for the E2E test EE image `tfansible-test-ee:dev` (ansible-core and ansible-runner pins are build ARGs). `Invoke-Build EEImage` builds it; `TestAcc` does not depend on it.
+- `Invoke-Build Sdk`: `go vet`, golangci-lint, unit tests and `TestSchemaDrift` for the `sdk/` module. `Lint` and `Test` depend on it.
+- `ansible_playbook_run` writes the run as `sdk/event` envelopes, one per line, to `<artifacts_dir>/<run_id>/events.jsonl`: run, play and task envelopes with per-host results (`runner_on_*`), the play recap in the run payload, and `run_id`, `parent_run_id`, `root_run_id` from the run's `tfansible.*` labels. Failure messages are bounded and secrets masked. A write error is a warning, never a failed run. Progress lines and diagnostics are unchanged.
+- `data "ansible_run"` has a new `event_stream` attribute: the path of that file, or null when the run has none.
+- `sdk`: a root run with no plan above it (no `parent_run_id`) may have an empty `parent_id`, and `sdk/lineage.Build` roots such a stream at that run. A stream still has exactly one root.
+- `exec.Lineage` maps 1:1 onto the sdk: `LineageFromLabels`, `Lineage.Stamp` (envelope run lineage) and `Lineage.RunPayload` (depth, max_depth, budget). The label constants stay internal.
+- `lineage.RunStatus` maps runner statuses onto `event.Status` (`successful` to `ok`, `canceled` to `cancelled`, `error` to `failed`, `starting` to `running`, unknown to `pending`); `lineage.RunPayload` maps a `lineage.Record` onto `event.RunPayload`. `lineage.ReadTree` and `RunTree.Node` convert the on-disk run tree to `sdk/lineage.Node` (run > spawn > run; a missing child is a pending run).
+- Lineage plugin 0.2.0: records spawns from `tfansible_spawn` task results in `lineage.json` (`spawns` with the spawning task, depth, max_depth and budget; `children`), and writes the run's own `parent_run_id`, `root_run_id`, `depth`, `max_depth` and `budget` from the `tfansible_*` extra variables. Additive, so `lineage_version` stays 1.
+- The plugin embed no longer ships `testee/`.
+
+Breaking:
+
+- The lineage plugin (`ansible-runner-lineage`) is licensed Apache-2.0, was MPL-2.0.
+- With `go.work` at the root, the experiment modules under `docs/experiments/*/provider` build only with `GOWORK=off`.
