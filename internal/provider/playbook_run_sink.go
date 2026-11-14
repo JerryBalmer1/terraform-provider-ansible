@@ -94,6 +94,8 @@ func (s *playbookRunSink) startEnvelopes(dir string, labels map[string]string, p
 		info.ParentID = lineage.SpawnNodeID(lin.ParentRunID, lin.RunID)
 	}
 	m := events.NewMapper(info)
+	// One spawn id formula for the live stream and lineage.RunTree.Node.
+	m.SpawnNodeID = lineage.SpawnNodeID
 	m.Msg = func(res json.RawMessage) string {
 		msg := lineage.FailureMsg(res)
 		if s.scrub != nil {

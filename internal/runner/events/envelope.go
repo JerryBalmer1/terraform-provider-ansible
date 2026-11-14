@@ -3,7 +3,9 @@ package events
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -30,6 +32,7 @@ type RunInfo struct {
 //	playbook_on_play_start          -> play  (running; the previous play and task end)
 //	playbook_on_*task_start         -> task  (running; the previous task ends)
 //	runner_on_ok|failed|skipped|unreachable -> TaskPayload.Hosts of the open task
+//	runner_on_ok with res.tfansible_spawn   -> spawn (ok) under the spawning task
 //	playbook_on_stats               -> RunPayload.Stats, ChangedHosts, FailedHosts
 //	Finish (terminal runner status) -> run   (terminal, with rc)
 //
@@ -45,6 +48,14 @@ type Mapper struct {
 	Msg func(res json.RawMessage) string
 	// Now is used when an event has no parsable created time.
 	Now func() time.Time
+	// SpawnNodeID names the spawn node that started childRunID from
+	// parentRunID. It must match internal/lineage.SpawnNodeID, which the
+	// after-the-fact tree (lineage.RunTree.Node) uses; NewMapper sets
+	// DefaultSpawnNodeID and the provider sets lineage.SpawnNodeID.
+	SpawnNodeID func(parentRunID, childRunID string) string
+	// Dropped counts spawn results that did not make a valid spawn envelope
+	// (for example a zero budget or a child id equal to the run's own).
+	Dropped int
 
 	seq       int64
 	started   *time.Time
@@ -58,6 +69,7 @@ type Mapper struct {
 	taskInfo     event.TaskPayload
 	playInfo     event.PlayPayload
 	playWorst    event.Status
+	spawned      map[string]bool
 }
 
 type openNode struct {
@@ -67,7 +79,19 @@ type openNode struct {
 
 // NewMapper returns a mapper for one run.
 func NewMapper(info RunInfo) *Mapper {
-	return &Mapper{info: info, Now: time.Now}
+	return &Mapper{info: info, Now: time.Now, SpawnNodeID: DefaultSpawnNodeID}
+}
+
+// SpawnResultKey is the key a tfansible.harness.spawn task result carries:
+// {"tfansible_spawn": {"child_run_id", "playbook", "depth", "max_depth",
+// "budget"}}. Same contract as internal/lineage.SpawnResultKey and the
+// lineage plugin.
+const SpawnResultKey = "tfansible_spawn"
+
+// DefaultSpawnNodeID is "<parent_run_id>/spawn/<child_run_id>", the same
+// formula as internal/lineage.SpawnNodeID (this package cannot import it).
+func DefaultSpawnNodeID(parentRunID, childRunID string) string {
+	return parentRunID + "/spawn/" + childRunID
 }
 
 // Event maps one job event. It returns the envelopes it produces, in order.
@@ -138,6 +162,9 @@ func (m *Mapper) Event(ev Event) ([]event.Envelope, error) {
 		}
 	case RunnerOnOK, RunnerOnFailed, RunnerOnSkipped, RunnerOnUnreachable:
 		m.hostResult(ev)
+		if ev.Event == RunnerOnOK {
+			m.spawns(ev, ts, emit)
+		}
 	case PlaybookOnStats:
 		var d PlaybookOnStatsData
 		if err := unmarshalData(ev, &d); err != nil {
@@ -233,6 +260,92 @@ func (m *Mapper) hostResult(ev Event) {
 	if ev.Event == RunnerOnFailed && d.IgnoreErrors {
 		m.ignored(r.Host)
 	}
+}
+
+// spawns emits one spawn envelope per tfansible_spawn record in a
+// runner_on_ok result (its own, then each looped item in res.results), once
+// per child run. The spawn hangs under the open task when the result belongs
+// to it, else under the run. Records that would not validate are counted in
+// Dropped and skipped, so the stream never holds an invalid line.
+func (m *Mapper) spawns(ev Event, at time.Time, emit func(event.Envelope, error) error) {
+	var d RunnerOnOKData
+	if unmarshalData(ev, &d) != nil {
+		return
+	}
+	parent := m.info.RunID
+	if m.task != nil && (d.TaskUUID == "" || d.TaskUUID == m.task.id) {
+		parent = m.task.id
+	}
+	for _, p := range spawnPayloads(d.Res) {
+		if m.spawned[p.ChildRunID] {
+			continue
+		}
+		e := m.base(event.KindSpawn, m.SpawnNodeID(m.info.RunID, p.ChildRunID), parent, at, event.StatusOK)
+		e.StartedAt, e.EndedAt = timePtr(at), timePtr(at)
+		// Envelope.Validate leaves the schema's minimums to the JSON Schema
+		// (schema/event.spawn.schema.json); check them here too.
+		schemaOK := p.Playbook != "" && p.Depth >= 1 && p.Budget >= 1 && p.MaxDepth >= 0
+		if err := e.SetPayload(p); err != nil || !schemaOK || e.Validate() != nil {
+			m.seq-- // the envelope is not written; keep seq dense
+			m.Dropped++
+			continue
+		}
+		if m.spawned == nil {
+			m.spawned = map[string]bool{}
+		}
+		m.spawned[p.ChildRunID] = true
+		_ = emit(e, nil)
+	}
+}
+
+// spawnPayloads mirrors the lineage plugin's _spawns_from_result and
+// internal/lineage's spawnsFromResult: res.tfansible_spawn, then
+// res.results[].tfansible_spawn; records without child_run_id are dropped;
+// ints may arrive as decimal strings.
+func spawnPayloads(res json.RawMessage) []event.SpawnPayload {
+	var top map[string]any
+	if len(res) == 0 || json.Unmarshal(res, &top) != nil {
+		return nil
+	}
+	var out []event.SpawnPayload
+	add := func(v map[string]any) {
+		sp, ok := v[SpawnResultKey].(map[string]any)
+		if !ok {
+			return
+		}
+		id, _ := sp["child_run_id"].(string)
+		if id == "" {
+			return
+		}
+		pb, _ := sp["playbook"].(string)
+		out = append(out, event.SpawnPayload{
+			ChildRunID: id, Playbook: pb,
+			Depth: spawnInt(sp["depth"]), MaxDepth: spawnInt(sp["max_depth"]), Budget: spawnInt(sp["budget"]),
+		})
+	}
+	add(top)
+	if items, ok := top["results"].([]any); ok {
+		for _, it := range items {
+			if v, ok := it.(map[string]any); ok {
+				add(v)
+			}
+		}
+	}
+	return out
+}
+
+func spawnInt(v any) int {
+	switch n := v.(type) {
+	case float64:
+		if n == math.Trunc(n) && math.Abs(n) < math.MaxInt32 {
+			return int(n)
+		}
+	case string:
+		if i, err := strconv.Atoi(n); err == nil {
+			return i
+		}
+	}
+	return 0
 }
 
 // ignored marks a failed-but-ignored host so it does not fail the task.
