@@ -1,0 +1,3 @@
+# Files copied into Linux images keep LF endings on Windows checkouts.
+*.sh       text eol=lf
+Dockerfile text eol=lf

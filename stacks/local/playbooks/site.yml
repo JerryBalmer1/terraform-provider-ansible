@@ -1,0 +1,11 @@
+---
+- name: Smoke test the local targets
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Reach each target over SSH
+      ansible.builtin.ping:
+
+    - name: Report where this host sits
+      ansible.builtin.debug:
+        msg: "{{ inventory_hostname }} in groups {{ group_names }} (stack {{ stack | default('unknown') }})"
