@@ -97,7 +97,41 @@ task Lint {
     if ($unformatted) {
         throw "gofmt needed:`n$($unformatted -join "`n")"
     }
-    Write-Host 'go vet, golangci-lint and gofmt are clean.' -ForegroundColor Green
+    # terraform fmt over the doc examples and the root configs under stacks/.
+    $tfDirs = @('examples', 'stacks') | Where-Object { Test-Path -LiteralPath $_ -PathType Container }
+    $tf = Resolve-Terraform
+    foreach ($dir in $tfDirs) {
+        Invoke-Native $tf fmt, -check, -recursive, $dir
+    }
+    Write-Host "go vet, golangci-lint, gofmt and terraform fmt ($($tfDirs -join ', ')) are clean." -ForegroundColor Green
+}
+
+# Validates and plans every root config under stacks/. Each stack carries its own dev.tfrc
+# (dev_overrides for the locally built providers), so no terraform init runs. Never applies.
+task Validate {
+    $stacks = @(Get-ChildItem -LiteralPath stacks -Directory -ErrorAction SilentlyContinue)
+    if (-not $stacks) {
+        Write-Host 'No stacks/ directories; nothing to validate.' -ForegroundColor Yellow
+        return
+    }
+    $tf = Resolve-Terraform
+    $savedRc = $env:TF_CLI_CONFIG_FILE
+    try {
+        foreach ($stack in $stacks) {
+            $rc = Join-Path $stack.FullName 'dev.tfrc'
+            if (-not (Test-Path -LiteralPath $rc -PathType Leaf)) {
+                throw "$($stack.Name): dev.tfrc not found at $rc"
+            }
+            $env:TF_CLI_CONFIG_FILE = $rc
+            Write-Host "== $($stack.Name)" -ForegroundColor Cyan
+            $chdir = "-chdir=$($stack.FullName)"
+            Invoke-Native $tf $chdir, validate
+            Invoke-Native $tf $chdir, plan, '-input=false', '-lock=false'
+        }
+    }
+    finally {
+        if ($null -eq $savedRc) { Remove-Item Env:TF_CLI_CONFIG_FILE -ErrorAction SilentlyContinue } else { $env:TF_CLI_CONFIG_FILE = $savedRc }
+    }
 }
 
 # Regenerates docs/ (never edited by hand), validates it, and renders the agent skill
@@ -124,4 +158,4 @@ task TestAcc {
     }
 }
 
-task . Build, Lint, Test
+task . Build, Lint, Test, Validate
