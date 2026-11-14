@@ -12,9 +12,12 @@ package exec
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"strconv"
 	"time"
+
+	"github.com/JerryBalmer1/terraform-provider-ansible/sdk/event"
 )
 
 // ErrNotImplemented is returned by targets or operations not built yet.
@@ -106,4 +109,44 @@ func (l Lineage) ExtraVars() map[string]any {
 		ExtraVarMaxDepth:    l.MaxDepth,
 		ExtraVarBudget:      l.Budget,
 	}
+}
+
+// LineageFromLabels is the inverse of Lineage.Labels. MaxDepth and Budget are
+// not labels and stay 0. A missing run_id, or a depth that is not a
+// non-negative integer, is an error; a missing root_run_id defaults to run_id
+// (a root run).
+func LineageFromLabels(labels map[string]string) (Lineage, error) {
+	l := Lineage{
+		RunID:       labels[LabelRunID],
+		ParentRunID: labels[LabelParentRunID],
+		RootRunID:   labels[LabelRootRunID],
+	}
+	if l.RunID == "" {
+		return Lineage{}, fmt.Errorf("exec: label %s is missing", LabelRunID)
+	}
+	if l.RootRunID == "" {
+		l.RootRunID = l.RunID
+	}
+	if s, ok := labels[LabelDepth]; ok && s != "" {
+		d, err := strconv.Atoi(s)
+		if err != nil || d < 0 {
+			return Lineage{}, fmt.Errorf("exec: label %s=%q is not a non-negative integer", LabelDepth, s)
+		}
+		l.Depth = d
+	}
+	return l, nil
+}
+
+// Stamp copies l's run lineage onto an sdk event envelope: RunID, ParentRunID
+// and RootRunID map 1:1 onto the envelope fields of the same name.
+func (l Lineage) Stamp(e *event.Envelope) {
+	e.RunID = l.RunID
+	e.ParentRunID = l.ParentRunID
+	e.RootRunID = l.RootRunID
+}
+
+// RunPayload returns the sdk run payload for l: Depth, MaxDepth and Budget map
+// 1:1 onto the payload fields of the same name.
+func (l Lineage) RunPayload(playbook string, target event.TargetKind) event.RunPayload {
+	return event.RunPayload{Playbook: playbook, Target: target, Depth: l.Depth, MaxDepth: l.MaxDepth, Budget: l.Budget}
 }

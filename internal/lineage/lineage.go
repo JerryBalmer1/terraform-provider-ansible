@@ -54,6 +54,12 @@ type Extra struct {
 	FailedTasks      []FailedTask   `json:"failed_tasks"`
 	ArtifactData     map[string]any `json:"artifact_data,omitempty"`
 	RunnerVersion    string         `json:"runner_version,omitempty"`
+	// MaxDepth is the tfansible_max_depth the run was given (0 when unknown).
+	// The plugin writes it next to the contract's depth and budget.
+	MaxDepth int `json:"max_depth,omitempty"`
+	// Spawns lists the child runs this run spawned, in spawn order, one per
+	// tfansible_spawn result. Record.Children holds the same run IDs.
+	Spawns []SpawnRecord `json:"spawns"`
 	// Dir is the artifacts/<ident> directory the lineage was read from (not
 	// part of lineage.json).
 	Dir string `json:"-"`
@@ -65,7 +71,12 @@ var Counters = []string{"ok", "changed", "failures", "unreachable", "skipped", "
 
 const maxMsg = 512
 
-//go:embed all:plugin
+// The embed names the shipped files one by one so nothing else under plugin/
+// (the test-only testee/ image recipe, editor droppings) reaches user EEs.
+// all: is needed for the package directory because of __init__.py; tests
+// never write __pycache__ into the source tree (TestPluginFiles checks it).
+//
+//go:embed plugin/pyproject.toml all:plugin/ansible_runner_lineage
 var pluginFS embed.FS
 
 // PluginFiles returns the runner plugin's Python package tree,
@@ -263,6 +274,9 @@ type eventData struct {
 	IgnoreErrors bool            `json:"ignore_errors"`
 	Res          json.RawMessage `json:"res"`
 	ArtifactData map[string]any  `json:"artifact_data"`
+	TaskUUID     string          `json:"task_uuid"`
+	TaskAction   string          `json:"task_action"`
+	PlayUUID     string          `json:"play_uuid"`
 }
 
 var statsKeys = map[string]string{
@@ -310,6 +324,11 @@ func rebuild(dir string) (Record, Extra, error) {
 				}
 			}
 			x.ArtifactData = ed.ArtifactData
+		case "runner_on_ok":
+			for _, sp := range spawnsFromResult(ed.Res) {
+				sp.Task, sp.TaskUUID, sp.TaskAction, sp.PlayUUID, sp.Host = ed.Task, ed.TaskUUID, ed.TaskAction, ed.PlayUUID, ed.Host
+				addSpawn(&l, &x, sp)
+			}
 		case "runner_on_failed", "runner_on_unreachable":
 			if ed.IgnoreErrors || len(x.FailedTasks) >= 50 {
 				continue
@@ -401,5 +420,8 @@ func normalise(l *Record, x *Extra) {
 	}
 	if x.LineageVersion == 0 {
 		x.LineageVersion = Version
+	}
+	if x.Spawns == nil {
+		x.Spawns = []SpawnRecord{}
 	}
 }

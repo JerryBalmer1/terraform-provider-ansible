@@ -12,6 +12,15 @@ plugin writes ``lineage.json`` into ``runner_config.artifact_dir``. In
 the final status callback, so the lineage rides back to the provider with the
 other artifacts.
 
+Run lineage: the run's own run_id, parent_run_id, root_run_id, depth,
+max_depth and budget come from the ``tfansible_*`` extra variables (read from
+``<private_data_dir>/env/extravars`` and ``runner_config.extra_vars``, never
+from the environment). Spawns: a ``runner_on_ok`` whose result carries a
+``tfansible_spawn`` object (the tfansible.harness.spawn module's return,
+``{child_run_id, playbook, depth, max_depth, budget}``; also inside looped
+``results``) is recorded in ``spawns`` with the task that spawned it, and its
+child_run_id is appended to ``children`` (once, in spawn order).
+
 The lineage never holds secrets on purpose: it records counts, host names, task
 names, and a bounded failure message per failed host. Runner raises any
 exception from a plugin straight into the run, so both hooks swallow their own
@@ -29,6 +38,16 @@ __all__ = ["event_handler", "status_handler"]
 LINEAGE_VERSION = 1
 FILE_NAME = "lineage.json"
 RUN_ID_ENV = "ANSIBLE_TF_RUN_ID"
+# exec.ExtraVar* in the provider.
+EV_RUN_ID = "tfansible_run_id"
+EV_PARENT_RUN_ID = "tfansible_parent_run_id"
+EV_ROOT_RUN_ID = "tfansible_root_run_id"
+EV_DEPTH = "tfansible_depth"
+EV_MAX_DEPTH = "tfansible_max_depth"
+EV_BUDGET = "tfansible_budget"
+SPAWN_KEY = "tfansible_spawn"
+SPAWN_TASK_FIELDS = ("task", "task_uuid", "task_action", "play_uuid", "host")
+MAX_SPAWNS = 1000
 TERMINAL = frozenset(("successful", "failed", "timeout", "canceled", "error"))
 COUNTERS = (
     ("ok", "ok"),
@@ -65,6 +84,7 @@ def _run(ident):
             "stats": None,
             "artifact_data": None,
             "failed_tasks": [],
+            "spawns": [],
         }
         _runs[ident] = run
     return run
@@ -94,6 +114,62 @@ def _failure_msg(res):
     return ""
 
 
+def _int(value):
+    if isinstance(value, bool):
+        return 0
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    if isinstance(value, str):
+        try:
+            return int(value.strip())
+        except ValueError:
+            return 0
+    return 0
+
+
+def _str(value):
+    return value if isinstance(value, str) else ""
+
+
+def _spawn(value):
+    if not isinstance(value, dict):
+        return None
+    child = value.get("child_run_id")
+    if not isinstance(child, str) or not child:
+        return None
+    return {
+        "child_run_id": child,
+        "playbook": _str(value.get("playbook")),
+        "depth": _int(value.get("depth")),
+        "max_depth": _int(value.get("max_depth")),
+        "budget": _int(value.get("budget")),
+    }
+
+
+def _spawns_from_result(res):
+    """tfansible_spawn of the result itself, then of each looped item."""
+    if not isinstance(res, dict):
+        return []
+    found = [_spawn(res.get(SPAWN_KEY))]
+    items = res.get("results")
+    if isinstance(items, list):
+        found.extend(_spawn(i.get(SPAWN_KEY)) for i in items if isinstance(i, dict))
+    return [s for s in found if s is not None]
+
+
+def _record_spawns(run, data):
+    for spawn in _spawns_from_result(data.get("res")):
+        if len(run["spawns"]) >= MAX_SPAWNS:
+            return
+        if any(s["child_run_id"] == spawn["child_run_id"] for s in run["spawns"]):
+            continue
+        for field in SPAWN_TASK_FIELDS:
+            spawn[field] = _str(data.get(field))
+        run["spawns"].append(spawn)
+
+
 def event_handler(runner_config, event_data):
     try:
         _event(runner_config, event_data)
@@ -114,6 +190,8 @@ def _event(runner_config, event_data):
             keys = [k for k, _ in COUNTERS] + ["processed"]
             run["stats"] = {k: dict(data.get(k) or {}) for k in keys}
             run["artifact_data"] = data.get("artifact_data") or None
+        elif name == "runner_on_ok":
+            _record_spawns(run, data)
         elif name in ("runner_on_failed", "runner_on_unreachable"):
             if data.get("ignore_errors"):
                 return
@@ -151,7 +229,36 @@ def _runner_rc():
     return None
 
 
-def _run_id(runner_config, ident):
+def _extra_vars(runner_config):
+    """Best effort: env/extravars (JSON as the provider writes it, else YAML
+    when PyYAML is importable), overlaid with runner_config.extra_vars when it
+    is a dict (runner passes it after -e @env/extravars, so it wins)."""
+    out = {}
+    pdd = getattr(runner_config, "private_data_dir", None)
+    if isinstance(pdd, str) and pdd:
+        try:
+            with open(os.path.join(pdd, "env", "extravars"), encoding="utf-8") as f:
+                text = f.read()
+            try:
+                loaded = json.loads(text)
+            except ValueError:
+                import yaml  # noqa: PLC0415
+
+                loaded = yaml.safe_load(text)
+            if isinstance(loaded, dict):
+                out.update(loaded)
+        except Exception:  # noqa: BLE001
+            pass
+    extra = getattr(runner_config, "extra_vars", None)
+    if isinstance(extra, dict):
+        out.update(extra)
+    return out
+
+
+def _run_id(runner_config, ident, extra_vars):
+    run_id = extra_vars.get(EV_RUN_ID)
+    if isinstance(run_id, str) and run_id:
+        return run_id
     run_id = os.environ.get(RUN_ID_ENV)
     if not run_id:
         env = getattr(runner_config, "env", None)
@@ -207,10 +314,26 @@ def _lineage(runner_config, ident, status, run):
     playbook = getattr(runner_config, "playbook", None)
     if not isinstance(playbook, str):
         playbook = ""
+    extra_vars = _extra_vars(runner_config)
+    run_id = _run_id(runner_config, ident, extra_vars)
+    parent = _str(extra_vars.get(EV_PARENT_RUN_ID))
+    root = _str(extra_vars.get(EV_ROOT_RUN_ID)) or (run_id if not parent else "")
+    spawns = [dict(s) for s in run["spawns"]]
+    children = []
+    for s in spawns:
+        if s["child_run_id"] not in children:
+            children.append(s["child_run_id"])
     return {
         "lineage_version": LINEAGE_VERSION,
         "source": "plugin",
-        "run_id": _run_id(runner_config, ident),
+        "run_id": run_id,
+        "parent_run_id": parent,
+        "root_run_id": root,
+        "depth": _int(extra_vars.get(EV_DEPTH)),
+        "max_depth": _int(extra_vars.get(EV_MAX_DEPTH)),
+        "budget": _int(extra_vars.get(EV_BUDGET)),
+        "children": children,
+        "spawns": spawns,
         "ident": ident,
         "playbook": playbook,
         "status": status,

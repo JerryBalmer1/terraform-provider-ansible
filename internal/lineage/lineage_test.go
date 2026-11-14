@@ -167,12 +167,28 @@ func TestPluginFiles(t *testing.T) {
 	if !strings.Contains(string(py), `[project.entry-points."ansible_runner.plugins"]`) {
 		t.Fatal("entry point group missing")
 	}
+	var files []string
 	_ = fs.WalkDir(fsys, ".", func(p string, d fs.DirEntry, err error) error {
-		if strings.Contains(p, "__pycache__") {
+		if strings.Contains(p, "__pycache__") || strings.HasSuffix(p, ".pyc") {
 			t.Fatalf("pycache embedded: %s", p)
+		}
+		if strings.HasPrefix(p, "testee") {
+			t.Fatalf("test-only testee/ embedded: %s", p)
+		}
+		if !d.IsDir() {
+			files = append(files, p)
 		}
 		return nil
 	})
+	// Only the pip-installable package ships into user EEs.
+	top, _ := fs.ReadDir(fsys, ".")
+	var names []string
+	for _, e := range top {
+		names = append(names, e.Name())
+	}
+	if strings.Join(names, ",") != "ansible_runner_lineage,pyproject.toml" {
+		t.Fatalf("top level = %v (files %v)", names, files)
+	}
 }
 
 func TestBound(t *testing.T) {
