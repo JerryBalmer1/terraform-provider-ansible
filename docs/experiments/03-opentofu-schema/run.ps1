@@ -40,13 +40,19 @@ $devDir = Join-Path $WorkRoot 'dev-plugin'
 $mirror = Join-Path $WorkRoot 'mirror'
 $mirrorPkg = Join-Path $mirror "$addr/$ver/windows_amd64"
 New-Item -ItemType Directory -Force $devDir, $mirrorPkg | Out-Null
+# The root go.work does not list this module, so build it with GOWORK=off; restored below.
+$savedGoWork = $env:GOWORK
 Push-Location (Join-Path $PSScriptRoot 'provider')
 try {
+    $env:GOWORK = 'off'
     go build -o (Join-Path $devDir 'terraform-provider-exp03.exe') .
     if ($LASTEXITCODE -ne 0) { throw 'go build failed' }
     Copy-Item (Join-Path $devDir 'terraform-provider-exp03.exe') (Join-Path $mirrorPkg "terraform-provider-exp03_v$ver.exe") -Force
 }
-finally { Pop-Location }
+finally {
+    Pop-Location
+    if ($null -eq $savedGoWork) { Remove-Item Env:GOWORK -ErrorAction SilentlyContinue } else { $env:GOWORK = $savedGoWork }
+}
 
 $rcs = @{
     mirror = @"

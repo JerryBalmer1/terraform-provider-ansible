@@ -39,7 +39,7 @@ Stacks and SDK.
 
 Breaking:
 
-- `Validate` is no longer part of the default `Invoke-Build` task. `stacks/*/dev.tfrc` is gitignored and rendered from the committed `dev.tfrc.tmpl`; a hand-made `dev.tfrc` is overwritten.
+- `stacks/*/dev.tfrc` is gitignored and rendered from the committed `dev.tfrc.tmpl`; a hand-made `dev.tfrc` is overwritten.
 - `TestPlaybookRunE2EContainer` is now `TestAccPlaybookRunE2EContainer`, so `-run TestAcc` (`make testacc`, `Invoke-Build TestAcc`) picks it up.
 
 SDK wiring and run events.
@@ -59,3 +59,13 @@ Breaking:
 
 - The lineage plugin (`ansible-runner-lineage`) is licensed Apache-2.0, was MPL-2.0.
 - With `go.work` at the root, the experiment modules under `docs/experiments/*/provider` build only with `GOWORK=off`.
+
+Harness and live spawns.
+
+- `make sdk`: the same `go vet`, golangci-lint, unit tests and `TestSchemaDrift` for the `sdk/` module as `Invoke-Build Sdk`; `make lint` and `make test` depend on it. CI runs the sdk `go vet`, tests and schema drift check on both Terraform legs and the sdk golangci-lint on the latest leg.
+- `make eeimage` (`EE_IMAGE_TAG`, default `tfansible-test-ee:dev`) builds the test EE like `Invoke-Build EEImage`. Both pass the `tfansible.harness` collection as the BuildKit named context `harness` (`--build-context harness=collections/ansible_collections/tfansible/harness`), so they need BuildKit.
+- `Invoke-Build TestAcc -Run <pattern>` and `make testacc RUN=<pattern>` pick the `go test -run` pattern (default `TestAcc`).
+- The experiment `run.ps1` scripts set `GOWORK=off` for their `go build` and restore the previous value.
+- `tfansible.harness.spawn` (action plugin plus its doc module): reads the run's lineage from the `tfansible_*` extra variables and refuses a spawn past `max_depth` (0 means no limit), with a budget below 1 or above the parent's, or with an unsafe `child_run_id` or one equal to the run's own. On success it returns the `tfansible_spawn` record the lineage plugin reads. Starting the child run is not defined anywhere yet, so after the checks pass the task fails as not implemented and returns no record. `cancel_tree` and `lineage_info` are not implemented. Unit tests, a smoke playbook and a sanity ignore file ship under `tests/`.
+- The test EE (`internal/lineage/plugin/testee/Containerfile`) installs the `tfansible.harness` collection into `/usr/share/ansible/collections`.
+- `events.jsonl` carries a live spawn envelope (kind `spawn`, under the spawning task, payload `event.SpawnPayload`) for each `tfansible_spawn` in a `runner_on_ok` result, once per child run. Its node id is `lineage.SpawnNodeID`, the same one `RunTree.Node` gives the spawn after the fact. A spawn that would not validate (budget 0, depth past `max_depth`, its own run id) is left out of the stream.

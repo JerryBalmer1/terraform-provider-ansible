@@ -1,7 +1,8 @@
 # Invoke-Build tasks for Windows, where make is not installed: the same commands as the
 # GNUmakefile targets build, lint, test, docs and testacc. Adapted from terraform-provider-gns3.
 # Tasks: Build, Lint, Test (default: all three), Sdk (vet, lint, tests and schema drift for the
-# sdk/ module; Lint and Test depend on it), Docs, Install, Validate, TestAcc, EEImage.
+# sdk/ module; Lint and Test depend on it), Docs, Install, Validate, TestAcc (-Run, -E2EImage),
+# EEImage (-EEImageTag).
 # InvokeBuild must already be installed (Install-Module InvokeBuild -Scope CurrentUser); this
 # script never installs anything when it is loaded.
 [CmdletBinding()]
@@ -14,6 +15,10 @@ param(
     # Empty skips that test.
     [string]
     $E2EImage = '',
+
+    # TestAcc: the go test -run pattern; narrow it to run one test.
+    [string]
+    $Run = 'TestAcc',
 
     # EEImage: the tag for the test EE image built from internal/lineage/plugin/testee/Containerfile.
     [string]
@@ -207,15 +212,16 @@ task Docs {
     }
 }
 
-# Acceptance tests (TF_ACC=1). They need a container engine (Docker). -E2EImage sets
-# ANSIBLE_E2E_IMAGE for TestAccPlaybookRunE2EContainer, which skips without it.
+# Acceptance tests (TF_ACC=1). They need a container engine (Docker). -Run is the go test -run
+# pattern (default TestAcc). -E2EImage sets ANSIBLE_E2E_IMAGE for TestAccPlaybookRunE2EContainer,
+# which skips without it.
 task TestAcc {
     Use-Terraform {
         $savedImage = $env:ANSIBLE_E2E_IMAGE
         $env:TF_ACC = '1'
         if ($E2EImage) { $env:ANSIBLE_E2E_IMAGE = $E2EImage }
         try {
-            Invoke-Native go test, ./internal/provider/, -run, TestAcc, -count=1, -v, -timeout, 60m
+            Invoke-Native go test, ./internal/provider/, -run, $Run, -count=1, -v, -timeout, 60m
         }
         finally {
             Remove-Item Env:TF_ACC -ErrorAction SilentlyContinue
@@ -225,11 +231,13 @@ task TestAcc {
 }
 
 # Builds the test EE image for TestAccPlaybookRunE2EContainer from
-# internal/lineage/plugin/testee/Containerfile, with internal/lineage as the build context. The
-# version pins are ARGs in the Containerfile. Opt-in: TestAcc does not depend on it; pass the tag
+# internal/lineage/plugin/testee/Containerfile, with internal/lineage as the build context and the
+# tfansible.harness collection as the BuildKit named context `harness` (outside internal/lineage;
+# the Containerfile copies it with COPY --from=harness). The version pins are ARGs in the
+# Containerfile. Opt-in: TestAcc does not depend on it; pass the tag
 # to TestAcc -E2EImage.
 task EEImage {
-    Invoke-Native docker build, -f, internal/lineage/plugin/testee/Containerfile, -t, $EEImageTag, internal/lineage
+    Invoke-Native docker build, -f, internal/lineage/plugin/testee/Containerfile, --build-context, harness=collections/ansible_collections/tfansible/harness, -t, $EEImageTag, internal/lineage
     $id = docker image inspect --format '{{.Id}}' $EEImageTag
     if ($LASTEXITCODE -ne 0) { throw "docker image inspect $EEImageTag failed with exit code $LASTEXITCODE" }
     Write-Host "Built $EEImageTag ($id). Run: Invoke-Build TestAcc -E2EImage $EEImageTag" -ForegroundColor Green

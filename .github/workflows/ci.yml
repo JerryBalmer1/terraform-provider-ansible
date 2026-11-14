@@ -1,4 +1,5 @@
-# Build, lint, unit tests and a docs drift check. Acceptance tests (TF_ACC=1)
+# Build, lint, unit tests (root module and sdk/, with the sdk schema drift check) and a docs
+# drift check. Acceptance tests (TF_ACC=1)
 # need a container engine and an EE image and are not run here.
 name: CI
 
@@ -56,6 +57,22 @@ jobs:
 
       - name: go test
         run: go test ./... -count=1 -timeout 10m
+
+      # The sdk/ module (its own go.mod, joined through go.work); the root ./... does not reach
+      # into it. Same commands as `make sdk`.
+      - name: sdk go vet
+        run: go -C sdk vet ./...
+
+      - name: sdk golangci-lint
+        if: matrix.terraform == 'latest'
+        run: go -C sdk run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0 run --config ../.golangci.yml ./...
+
+      - name: sdk go test
+        run: go -C sdk test ./... -count=1
+
+      # Fails when the JSON Schemas under schema/ disagree with the sdk types.
+      - name: sdk schema drift
+        run: go -C sdk test ./internal/schemagen -run TestSchemaDrift -count=1 -v
 
       # Same commands as `make docs`; fails if docs/ or the generated skill is out of date.
       - name: docs

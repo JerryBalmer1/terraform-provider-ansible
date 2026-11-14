@@ -3,8 +3,12 @@ default: build
 GO ?= go
 # Pinned via go run so whatever golangci-lint is on PATH cannot disagree with CI.
 GOLANGCI_LINT ?= $(GO) run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0
+# testacc: the go test -run pattern; narrow it to run one test (make testacc RUN=TestAccFoo).
+RUN ?= TestAcc
+# eeimage: the tag for the test EE image.
+EE_IMAGE_TAG ?= tfansible-test-ee:dev
 
-.PHONY: build install test testacc docs skill lint fmt
+.PHONY: build install test testacc docs skill lint fmt sdk eeimage
 
 # Compile every package, then build the provider binary into the repo root
 # (only the root package: tools/genskill is a main package too).
@@ -17,12 +21,27 @@ install:
 	$(GO) install .
 
 # Unit tests. Provider tests drive the terraform CLI on PATH (>= 1.16.0).
-test:
+test: sdk
 	$(GO) test ./... -count=1 -timeout 10m
 
 # Acceptance tests (TF_ACC=1): need a container engine (Docker) and an EE image.
 testacc:
-	TF_ACC=1 $(GO) test ./internal/provider/ -run TestAcc -count=1 -v -timeout 60m
+	TF_ACC=1 $(GO) test ./internal/provider/ -run '$(RUN)' -count=1 -v -timeout 60m
+
+# The public sdk/ module (its own go.mod, joined through go.work): go vet, golangci-lint with the
+# root .golangci.yml, unit tests, then TestSchemaDrift on its own so schema/ drift is visible.
+# The root module's ./... does not reach into sdk/. lint and test depend on it.
+sdk:
+	$(GO) -C sdk vet ./...
+	$(GO) -C sdk run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0 run --config ../.golangci.yml ./...
+	$(GO) -C sdk test ./... -count=1
+	$(GO) -C sdk test ./internal/schemagen -run TestSchemaDrift -count=1 -v
+
+# Build the test EE image from internal/lineage/plugin/testee/Containerfile (context
+# internal/lineage, plus the tfansible.harness collection as the BuildKit named context harness).
+# Opt-in; pass the tag to testacc through ANSIBLE_E2E_IMAGE.
+eeimage:
+	docker build -f internal/lineage/plugin/testee/Containerfile --build-context harness=collections/ansible_collections/tfansible/harness -t $(EE_IMAGE_TAG) internal/lineage
 
 # Regenerate docs/ from the schema, examples/ and templates/ (never edit generated pages by hand),
 # validate them, then render the agent skill .claude/skills/ansible-provider/SKILL.md from docs/.
@@ -36,7 +55,7 @@ skill:
 	$(GO) run ./tools/genskill -docs docs -out .claude/skills/ansible-provider/SKILL.md
 
 # go vet, golangci-lint (v2) and a gofmt check that fails on any unformatted file.
-lint:
+lint: sdk
 	$(GO) vet ./...
 	$(GOLANGCI_LINT) run ./...
 	@out="$$(gofmt -l .)"; if [ -n "$$out" ]; then echo "gofmt needed:"; echo "$$out"; exit 1; fi

@@ -27,12 +27,18 @@ $ErrorActionPreference = 'Stop'
 New-Item -ItemType Directory -Force $WorkRoot | Out-Null
 $pluginDir = Join-Path $WorkRoot 'plugins'
 New-Item -ItemType Directory -Force $pluginDir | Out-Null
+# The root go.work does not list this module, so build it with GOWORK=off; restored below.
+$savedGoWork = $env:GOWORK
 Push-Location (Join-Path $PSScriptRoot 'provider')
 try {
+    $env:GOWORK = 'off'
     go build -o (Join-Path $pluginDir 'terraform-provider-exp01.exe') .
     if ($LASTEXITCODE -ne 0) { throw 'go build failed' }
 }
-finally { Pop-Location }
+finally {
+    Pop-Location
+    if ($null -eq $savedGoWork) { Remove-Item Env:GOWORK -ErrorAction SilentlyContinue } else { $env:GOWORK = $savedGoWork }
+}
 
 $rc = Join-Path $WorkRoot 'terraform.rc'
 @"
