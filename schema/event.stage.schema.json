@@ -1,0 +1,29 @@
+{
+  "$id": "https://raw.githubusercontent.com/JerryBalmer1/terraform-provider-ansible/main/schema/event.stage.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Payload of a stage event.",
+  "properties": {
+    "index": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "name": {
+      "minLength": 1,
+      "type": "string"
+    },
+    "runs": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "name",
+    "index",
+    "runs"
+  ],
+  "title": "event.StagePayload",
+  "type": "object"
+}

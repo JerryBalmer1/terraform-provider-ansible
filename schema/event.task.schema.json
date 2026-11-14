@@ -1,0 +1,60 @@
+{
+  "$id": "https://raw.githubusercontent.com/JerryBalmer1/terraform-provider-ansible/main/schema/event.task.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Payload of a task event.",
+  "properties": {
+    "action": {
+      "minLength": 1,
+      "type": "string"
+    },
+    "hosts": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "changed": {
+            "type": "boolean"
+          },
+          "host": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "msg": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "pending",
+              "running",
+              "ok",
+              "failed",
+              "cancelled",
+              "timeout",
+              "skipped"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "host",
+          "status"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "name": {
+      "minLength": 1,
+      "type": "string"
+    },
+    "role": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "name",
+    "action"
+  ],
+  "title": "event.TaskPayload",
+  "type": "object"
+}

@@ -1,0 +1,86 @@
+{
+  "schema_version": "1.0.0",
+  "id": "plan-web-rollout",
+  "name": "Web rollout",
+  "stages": [
+    {
+      "id": "st-prepare",
+      "name": "Prepare",
+      "runs": [
+        {
+          "run_id": "r-base",
+          "playbook": "base.yml",
+          "inventory": {
+            "path": "inventory/lab.yml"
+          },
+          "extra_vars": {
+            "base_packages": [
+              "curl",
+              "jq"
+            ]
+          },
+          "target": {
+            "kind": "container",
+            "image": "localhost/tfansible/ee:5e04ca7eb4cc",
+            "network": "tfansible-local"
+          },
+          "timeouts": {
+            "idle": "10m",
+            "job": "30m"
+          }
+        }
+      ]
+    },
+    {
+      "id": "st-deploy",
+      "name": "Deploy",
+      "depends_on": [
+        "st-prepare"
+      ],
+      "runs": [
+        {
+          "run_id": "r-db",
+          "playbook": "db.yml",
+          "inventory": {
+            "path": "inventory/lab.yml"
+          },
+          "target": {
+            "kind": "container",
+            "image": "localhost/tfansible/ee:5e04ca7eb4cc",
+            "network": "tfansible-local"
+          },
+          "timeouts": {
+            "idle": "10m",
+            "job": "30m"
+          }
+        },
+        {
+          "run_id": "r-web",
+          "playbook": "web.yml",
+          "inventory": {
+            "path": "inventory/lab.yml"
+          },
+          "extra_vars": {
+            "app_version": "1.4.2",
+            "canary": {
+              "max_depth": 2,
+              "budget": 2
+            }
+          },
+          "target": {
+            "kind": "container",
+            "image": "localhost/tfansible/ee:5e04ca7eb4cc",
+            "network": "tfansible-local"
+          },
+          "timeouts": {
+            "idle": "10m",
+            "job": "1h"
+          },
+          "depends_on": [
+            "r-db"
+          ]
+        }
+      ]
+    }
+  ]
+}

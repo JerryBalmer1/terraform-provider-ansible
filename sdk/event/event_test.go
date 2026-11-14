@@ -1,0 +1,261 @@
+package event_test
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/JerryBalmer1/terraform-provider-ansible/sdk/event"
+)
+
+func loadStreams(t *testing.T) []event.Envelope {
+	t.Helper()
+	files, err := filepath.Glob(filepath.Join("..", "testdata", "events", "*.jsonl"))
+	if err != nil || len(files) == 0 {
+		t.Fatalf("no testdata streams: %v", err)
+	}
+	var out []event.Envelope
+	for _, f := range files {
+		fh, err := os.Open(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sc := bufio.NewScanner(fh)
+		for sc.Scan() {
+			var e event.Envelope
+			if err := json.Unmarshal(sc.Bytes(), &e); err != nil {
+				t.Fatalf("%s: %v", f, err)
+			}
+			out = append(out, e)
+		}
+		_ = fh.Close()
+		if err := sc.Err(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return out
+}
+
+func ts(s string) time.Time {
+	t, err := time.Parse(time.RFC3339Nano, s)
+	if err != nil {
+		panic(err)
+	}
+	return t
+}
+
+func tp(s string) *time.Time { t := ts(s); return &t }
+
+func intp(i int) *int { return &i }
+
+// roundTrip marshals v, unmarshals into a fresh value of the same type, and
+// checks both deep equality and byte-identical re-marshalling.
+func roundTrip[T any](t *testing.T, v T) {
+	t.Helper()
+	b1, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got T
+	if err := json.Unmarshal(b1, &got); err != nil {
+		t.Fatal(err)
+	}
+	b2, err := json.Marshal(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(b1, b2) {
+		t.Fatalf("round trip changed JSON:\n%s\n%s", b1, b2)
+	}
+	if !reflect.DeepEqual(v, got) {
+		t.Fatalf("round trip changed value:\n%#v\n%#v", v, got)
+	}
+}
+
+func TestPayloadRoundTrip(t *testing.T) {
+	roundTrip(t, event.PlanPayload{Name: "p", Stages: []string{"a", "b"}})
+	roundTrip(t, event.StagePayload{Name: "s", Index: 1, Runs: []string{"r1"}})
+	roundTrip(t, event.RunPayload{
+		Playbook: "site.yml", Target: event.TargetContainer, Ident: "r1", Depth: 1, MaxDepth: 2, Budget: 3,
+		RC:           intp(0),
+		Stats:        map[string]event.HostStats{"h1": {OK: 2, Changed: 1, Failed: 0, Skipped: 1, Unreachable: 0, Rescued: 0, Ignored: 1}},
+		ChangedHosts: []string{"h1"}, FailedHosts: []string{"h2"},
+	})
+	roundTrip(t, event.PlayPayload{Name: "all", Pattern: "all", Playbook: "site.yml"})
+	roundTrip(t, event.TaskPayload{Name: "t", Action: "ansible.builtin.ping", Role: "r",
+		Hosts: []event.HostResult{{Host: "h1", Status: event.StatusOK, Changed: true, Msg: "m"}}})
+	roundTrip(t, event.SpawnPayload{ChildRunID: "c", Playbook: "c.yml", Depth: 1, MaxDepth: 2, Budget: 1})
+	roundTrip(t, event.HostStats{OK: 1})
+	roundTrip(t, event.HostResult{Host: "h", Status: event.StatusSkipped})
+}
+
+func TestEnvelopeRoundTrip(t *testing.T) {
+	e := event.Envelope{
+		SchemaVersion: event.SchemaVersion, ID: "e1", Seq: 7, NodeID: "r1", ParentID: "st1", PlanID: "p1",
+		RunID: "r1", RootRunID: "r1", Timestamp: ts("2026-11-14T09:00:01.250Z"),
+		StartedAt: tp("2026-11-14T09:00:00Z"), EndedAt: tp("2026-11-14T09:00:01.250Z"), Status: event.StatusOK,
+	}
+	if err := e.SetPayload(event.RunPayload{Playbook: "site.yml", Target: event.TargetLocal, RC: intp(0)}); err != nil {
+		t.Fatal(err)
+	}
+	roundTrip(t, e)
+	if err := e.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	// Every testdata line survives a round trip byte for byte (fields are in
+	// struct order in the files only after one pass, so compare pass 1 and 2).
+	for _, ev := range loadStreams(t) {
+		roundTrip(t, ev)
+	}
+}
+
+func TestTestdataValidates(t *testing.T) {
+	evs := loadStreams(t)
+	if len(evs) != 50 {
+		t.Fatalf("got %d events, want 50", len(evs))
+	}
+	kinds := map[event.Kind]int{}
+	for _, e := range evs {
+		if err := e.Validate(); err != nil {
+			t.Errorf("%v", err)
+		}
+		kinds[e.Kind]++
+	}
+	for _, k := range event.Kinds() {
+		if kinds[k] == 0 {
+			t.Errorf("no %s events in testdata", k)
+		}
+	}
+}
+
+func TestTypedDecoders(t *testing.T) {
+	for _, e := range loadStreams(t) {
+		var err error
+		switch e.Kind {
+		case event.KindPlan:
+			_, err = e.Plan()
+		case event.KindStage:
+			_, err = e.Stage()
+		case event.KindRun:
+			_, err = e.Run()
+		case event.KindPlay:
+			_, err = e.Play()
+		case event.KindTask:
+			_, err = e.Task()
+		case event.KindSpawn:
+			var sp event.SpawnPayload
+			sp, err = e.Spawn()
+			if err == nil && sp.ChildRunID == "" {
+				t.Errorf("%s: empty child_run_id", e.ID)
+			}
+		}
+		if err != nil {
+			t.Errorf("%s: %v", e.ID, err)
+		}
+		// The wrong decoder refuses.
+		if e.Kind != event.KindPlan {
+			if _, err := e.Plan(); err == nil {
+				t.Errorf("%s: Plan() accepted a %s event", e.ID, e.Kind)
+			}
+		}
+	}
+}
+
+func validRun() event.Envelope {
+	e := event.Envelope{
+		SchemaVersion: "1.0.0", ID: "e1", Seq: 1, NodeID: "r1", ParentID: "st1",
+		RunID: "r1", RootRunID: "r1", Timestamp: ts("2026-11-14T09:00:00Z"), Status: event.StatusRunning,
+	}
+	if err := e.SetPayload(event.RunPayload{Playbook: "site.yml", Target: event.TargetContainer}); err != nil {
+		panic(err)
+	}
+	return e
+}
+
+func TestValidateRejects(t *testing.T) {
+	cases := []struct {
+		name string
+		mut  func(*event.Envelope)
+		want string
+	}{
+		{"version 2", func(e *event.Envelope) { e.SchemaVersion = "2.0.0" }, "not 1.x"},
+		{"no id", func(e *event.Envelope) { e.ID = "" }, "id is empty"},
+		{"unknown kind", func(e *event.Envelope) { e.Kind = "job" }, "unknown kind"},
+		{"unknown status", func(e *event.Envelope) { e.Status = "done" }, "unknown status"},
+		{"no node", func(e *event.Envelope) { e.NodeID = "" }, "node_id is empty"},
+		{"no timestamp", func(e *event.Envelope) { e.Timestamp = time.Time{} }, "timestamp is missing"},
+		{"ended before started", func(e *event.Envelope) {
+			e.StartedAt, e.EndedAt = tp("2026-11-14T09:00:02Z"), tp("2026-11-14T09:00:01Z")
+		}, "ended_at is before"},
+		{"no parent", func(e *event.Envelope) { e.ParentID = "" }, "parent_id is required"},
+		{"no run id", func(e *event.Envelope) { e.RunID = "" }, "run_id is required"},
+		{"root mismatch", func(e *event.Envelope) { e.RootRunID = "other" }, "root_run_id == run_id"},
+		{"node not run id", func(e *event.Envelope) { e.NodeID = "x" }, "must equal its run_id"},
+		{"unknown payload field", func(e *event.Envelope) {
+			e.Payload = json.RawMessage(`{"playbook":"a.yml","target":"local","depth":0,"bogus":1}`)
+		}, "unknown field"},
+		{"bad target", func(e *event.Envelope) {
+			e.Payload = json.RawMessage(`{"playbook":"a.yml","target":"k8s","depth":0}`)
+		}, "unknown target"},
+		{"depth without parent run", func(e *event.Envelope) {
+			e.Payload = json.RawMessage(`{"playbook":"a.yml","target":"local","depth":1}`)
+		}, "does not match parent_run_id"},
+		{"empty payload", func(e *event.Envelope) { e.Payload = nil }, "empty payload"},
+		{"stage with run lineage", func(e *event.Envelope) {
+			e.NodeID = "st2"
+			_ = e.SetPayload(event.StagePayload{Name: "s", Runs: []string{}})
+		}, "carries no run lineage"},
+		{"plan with parent", func(e *event.Envelope) {
+			e.RunID, e.RootRunID = "", ""
+			_ = e.SetPayload(event.PlanPayload{Name: "p", Stages: []string{}})
+		}, "a plan has no parent_id"},
+		{"spawn of itself", func(e *event.Envelope) {
+			e.NodeID = "sp1"
+			_ = e.SetPayload(event.SpawnPayload{ChildRunID: "r1", Playbook: "c.yml", Depth: 1, Budget: 1})
+		}, "equals the spawning run_id"},
+		{"spawn too deep", func(e *event.Envelope) {
+			e.NodeID = "sp1"
+			_ = e.SetPayload(event.SpawnPayload{ChildRunID: "c1", Playbook: "c.yml", Depth: 3, MaxDepth: 2, Budget: 1})
+		}, "exceeds max_depth"},
+		{"bad host status", func(e *event.Envelope) {
+			e.NodeID = "t1"
+			_ = e.SetPayload(event.TaskPayload{Name: "t", Action: "a", Hosts: []event.HostResult{{Host: "h", Status: "meh"}}})
+		}, "unknown status"},
+	}
+	if err := validRun().Validate(); err != nil {
+		t.Fatalf("baseline invalid: %v", err)
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			e := validRun()
+			c.mut(&e)
+			err := e.Validate()
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("got %v, want an error containing %q", err, c.want)
+			}
+		})
+	}
+}
+
+func TestEnums(t *testing.T) {
+	if !event.StatusFailed.Terminal() || event.StatusRunning.Terminal() || event.StatusPending.Terminal() {
+		t.Error("Terminal")
+	}
+	if len(event.Kind("").Enum()) != 6 || len(event.Status("").Enum()) != 7 || len(event.TargetKind("").Enum()) != 3 {
+		t.Error("Enum sizes")
+	}
+	for _, k := range event.Kinds() {
+		if p := event.NewPayload(k); p == nil || p.Kind() != k {
+			t.Errorf("NewPayload(%s)", k)
+		}
+	}
+	if event.NewPayload("nope") != nil {
+		t.Error("NewPayload(unknown)")
+	}
+}

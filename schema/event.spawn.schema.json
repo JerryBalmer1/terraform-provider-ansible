@@ -1,0 +1,36 @@
+{
+  "$id": "https://raw.githubusercontent.com/JerryBalmer1/terraform-provider-ansible/main/schema/event.spawn.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Payload of a spawn event.",
+  "properties": {
+    "budget": {
+      "minimum": 1,
+      "type": "integer"
+    },
+    "child_run_id": {
+      "minLength": 1,
+      "type": "string"
+    },
+    "depth": {
+      "minimum": 1,
+      "type": "integer"
+    },
+    "max_depth": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "playbook": {
+      "minLength": 1,
+      "type": "string"
+    }
+  },
+  "required": [
+    "child_run_id",
+    "playbook",
+    "depth",
+    "budget"
+  ],
+  "title": "event.SpawnPayload",
+  "type": "object"
+}

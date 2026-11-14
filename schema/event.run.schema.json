@@ -1,0 +1,103 @@
+{
+  "$id": "https://raw.githubusercontent.com/JerryBalmer1/terraform-provider-ansible/main/schema/event.run.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Payload of a run event.",
+  "properties": {
+    "budget": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "changed_hosts": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "depth": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "failed_hosts": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "ident": {
+      "type": "string"
+    },
+    "max_depth": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "playbook": {
+      "minLength": 1,
+      "type": "string"
+    },
+    "rc": {
+      "type": "integer"
+    },
+    "stats": {
+      "additionalProperties": {
+        "additionalProperties": false,
+        "properties": {
+          "changed": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "failed": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "ignored": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "ok": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "rescued": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "skipped": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "unreachable": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "ok",
+          "changed",
+          "failed",
+          "skipped",
+          "unreachable",
+          "rescued",
+          "ignored"
+        ],
+        "type": "object"
+      },
+      "type": "object"
+    },
+    "target": {
+      "enum": [
+        "container",
+        "local",
+        "receptor"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "playbook",
+    "target",
+    "depth"
+  ],
+  "title": "event.RunPayload",
+  "type": "object"
+}

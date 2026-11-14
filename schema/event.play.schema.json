@@ -1,0 +1,25 @@
+{
+  "$id": "https://raw.githubusercontent.com/JerryBalmer1/terraform-provider-ansible/main/schema/event.play.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Payload of a play event.",
+  "properties": {
+    "name": {
+      "minLength": 1,
+      "type": "string"
+    },
+    "pattern": {
+      "minLength": 1,
+      "type": "string"
+    },
+    "playbook": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "name",
+    "pattern"
+  ],
+  "title": "event.PlayPayload",
+  "type": "object"
+}
