@@ -178,6 +178,16 @@ func validRun() event.Envelope {
 	return e
 }
 
+// A root run started outside an orchestrator (a provider run on its own)
+// has no parent_id.
+func TestValidateRootRunWithoutParent(t *testing.T) {
+	e := validRun()
+	e.ParentID = ""
+	if err := e.Validate(); err != nil {
+		t.Fatalf("root run without parent_id: %v", err)
+	}
+}
+
 func TestValidateRejects(t *testing.T) {
 	cases := []struct {
 		name string
@@ -193,7 +203,15 @@ func TestValidateRejects(t *testing.T) {
 		{"ended before started", func(e *event.Envelope) {
 			e.StartedAt, e.EndedAt = tp("2026-11-14T09:00:02Z"), tp("2026-11-14T09:00:01Z")
 		}, "ended_at is before"},
-		{"no parent", func(e *event.Envelope) { e.ParentID = "" }, "parent_id is required"},
+		{"play without parent", func(e *event.Envelope) {
+			e.NodeID, e.ParentID = "pl1", ""
+			_ = e.SetPayload(event.PlayPayload{Name: "p", Pattern: "all"})
+		}, "parent_id is required"},
+		{"child run without parent", func(e *event.Envelope) {
+			e.ParentID, e.ParentRunID = "", "r0"
+			e.RootRunID = "r0"
+			_ = e.SetPayload(event.RunPayload{Playbook: "c.yml", Target: event.TargetLocal, Depth: 1})
+		}, "parent_id is required"},
 		{"no run id", func(e *event.Envelope) { e.RunID = "" }, "run_id is required"},
 		{"root mismatch", func(e *event.Envelope) { e.RootRunID = "other" }, "root_run_id == run_id"},
 		{"node not run id", func(e *event.Envelope) { e.NodeID = "x" }, "must equal its run_id"},

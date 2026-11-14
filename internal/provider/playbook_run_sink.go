@@ -1,14 +1,21 @@
 package provider
 
 import (
+	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
+	"github.com/JerryBalmer1/terraform-provider-ansible/internal/exec"
 	"github.com/JerryBalmer1/terraform-provider-ansible/internal/lineage"
 	"github.com/JerryBalmer1/terraform-provider-ansible/internal/runner/events"
+	"github.com/JerryBalmer1/terraform-provider-ansible/sdk/event"
 )
 
 // playbookRunSink turns worker events into short progress lines and keeps a
@@ -26,6 +33,22 @@ type playbookRunSink struct {
 	failures    []runFailure
 	recap       []string
 	events      int
+
+	// env, when set, writes the run as sdk event envelopes (JSONL). A write
+	// error stops the stream (envErr) but never the run.
+	env    *runEnvelopeStream
+	envErr error
+}
+
+// runEventStreamFile is the sdk event envelope stream (one JSON envelope per
+// line) the action writes into artifacts/<run_id>/, next to runner's own
+// artifacts. data "ansible_run" exposes its path as event_stream.
+const runEventStreamFile = "events.jsonl"
+
+type runEnvelopeStream struct {
+	f      *os.File
+	w      *bufio.Writer
+	mapper *events.Mapper
 }
 
 type runFailure struct {
@@ -53,10 +76,88 @@ func (s *playbookRunSink) emit(msg string) {
 	}
 }
 
+// startEnvelopes opens dir/events.jsonl and maps every following event onto
+// sdk envelopes. labels are the run's tfansible.* lineage labels.
+func (s *playbookRunSink) startEnvelopes(dir string, labels map[string]string, playbook string, target event.TargetKind) error {
+	lin, err := exec.LineageFromLabels(labels)
+	if err != nil {
+		return err
+	}
+	f, err := os.OpenFile(filepath.Join(dir, runEventStreamFile), os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	var env event.Envelope
+	lin.Stamp(&env)
+	info := events.RunInfo{RunID: env.RunID, ParentRunID: env.ParentRunID, RootRunID: env.RootRunID, Run: lin.RunPayload(playbook, target)}
+	if lin.ParentRunID != "" {
+		info.ParentID = lineage.SpawnNodeID(lin.ParentRunID, lin.RunID)
+	}
+	m := events.NewMapper(info)
+	m.Msg = func(res json.RawMessage) string {
+		msg := lineage.FailureMsg(res)
+		if s.scrub != nil {
+			msg = s.scrub(msg)
+		}
+		return msg
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.env = &runEnvelopeStream{f: f, w: bufio.NewWriter(f), mapper: m}
+	return nil
+}
+
+// writeEnvelopes appends envs; the caller holds s.mu.
+func (s *playbookRunSink) writeEnvelopes(envs []event.Envelope, err error) {
+	if s.env == nil || s.envErr != nil {
+		return
+	}
+	if err != nil {
+		s.envErr = err
+		return
+	}
+	for _, e := range envs {
+		b, err := json.Marshal(e)
+		if err != nil {
+			s.envErr = err
+			return
+		}
+		if s.scrub != nil {
+			// Task and play names are user text; mask secrets the same way as
+			// progress lines. The mask never contains JSON metacharacters.
+			b = []byte(s.scrub(string(b)))
+		}
+		if _, err := s.env.w.Write(append(b, '\n')); err != nil {
+			s.envErr = err
+			return
+		}
+	}
+}
+
+// finishEnvelopes writes the run's terminal envelope and closes the stream.
+// status is the runner status (successful, failed, ...); a non-terminal or
+// empty status ends the run as failed. It returns the first error the stream
+// hit, if any.
+func (s *playbookRunSink) finishEnvelopes(status string, rc *int) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.env == nil {
+		return s.envErr
+	}
+	s.writeEnvelopes(s.env.mapper.Finish(lineage.RunStatus(status), rc, time.Time{}))
+	err := errors.Join(s.envErr, s.env.w.Flush(), s.env.f.Close())
+	s.env = nil
+	s.envErr = err
+	return err
+}
+
 func (s *playbookRunSink) Event(ev events.Event) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.events++
+	if s.env != nil {
+		s.writeEnvelopes(s.env.mapper.Event(ev))
+	}
 	var ed runEventData
 	if len(ev.EventData) > 0 {
 		_ = json.Unmarshal(ev.EventData, &ed)

@@ -114,7 +114,8 @@ type Envelope struct {
 	// NodeID identifies the node this event is about: the plan or stage id,
 	// the run_id, or the play/task uuid. For a spawn it is the spawn's own id.
 	NodeID string `json:"node_id" jsonschema:"minLength=1"`
-	// ParentID is the NodeID of the parent node; empty only for a plan.
+	// ParentID is the NodeID of the parent node; empty only for a plan, or
+	// for a root run with no plan above it (a provider run on its own).
 	ParentID string `json:"parent_id,omitempty"`
 	PlanID   string `json:"plan_id,omitempty"`
 	// Run lineage, as in the tfansible.* labels: RunID is the run the node

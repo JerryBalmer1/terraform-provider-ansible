@@ -25,6 +25,7 @@ import (
 	"github.com/JerryBalmer1/terraform-provider-ansible/internal/lineage"
 	"github.com/JerryBalmer1/terraform-provider-ansible/internal/runner/datadir"
 	"github.com/JerryBalmer1/terraform-provider-ansible/internal/runner/stream"
+	"github.com/JerryBalmer1/terraform-provider-ansible/sdk/event"
 )
 
 // playbookRunAction is ansible_playbook_run: one playbook run on an
@@ -733,6 +734,9 @@ func (a *playbookRunAction) execute(ctx context.Context, p *runPlan, resp *actio
 	}()
 
 	sink := &playbookRunSink{progress: func(s string) { runSendProgress(resp, s) }, scrub: p.scrub.String}
+	if err := sink.startEnvelopes(p.dir, p.opts.Labels, p.dd.Playbook, event.TargetKind(p.target.Kind)); err != nil {
+		tflog.Warn(ctx, "not writing the run's event stream", map[string]any{"error": err.Error()})
+	}
 	res, decErr := a.deps.decode(runCtx, pr, sink, stream.WithArtifactsDir(p.dir))
 	if decErr != nil {
 		cancel() // stop the worker; its output is no longer understood
@@ -743,6 +747,7 @@ func (a *playbookRunAction) execute(ctx context.Context, p *runPlan, resp *actio
 	rr := <-done
 	_ = pr.Close()
 	a.cancelOnAbort(ctx, target, p, rr.err, resp)
+	a.finishEventStream(ctx, p, res, sink, resp)
 
 	// runner's command file (and env.list in containerized runs) hold the
 	// worker's full environment; never keep them.
@@ -757,6 +762,26 @@ func (a *playbookRunAction) execute(ctx context.Context, p *runPlan, resp *actio
 	}
 
 	a.report(ctx, p, res, decErr, rr.code, rr.err, sink, resp)
+}
+
+// finishEventStream ends the sdk event stream with the run's terminal status
+// and rc. A stream error is a warning: the run itself is unaffected.
+func (a *playbookRunAction) finishEventStream(ctx context.Context, p *runPlan, res stream.Result, sink *playbookRunSink, resp *action.InvokeResponse) {
+	status := res.Status
+	if status == "" {
+		status = sink.status
+	}
+	if ctx.Err() != nil && !lineage.RunStatus(status).Terminal() {
+		status = "canceled"
+	}
+	var rc *int
+	if res.RC != stream.RCUnknown {
+		rc = &res.RC
+	}
+	if err := sink.finishEnvelopes(status, rc); err != nil {
+		resp.Diagnostics.AddWarning("Could not write the run's event stream",
+			fmt.Sprintf("Run %s: writing %s failed: %v. The run's result is not affected.", p.runID, filepath.Join(p.dir, runEventStreamFile), err))
+	}
 }
 
 // runCancelTimeout bounds the clean-up Cancel after an aborted run.

@@ -49,6 +49,9 @@ func (e Envelope) Validate() error {
 		if e.PlanID != "" && e.PlanID != e.NodeID {
 			bad("plan_id %q differs from node_id %q", e.PlanID, e.NodeID)
 		}
+	case e.Kind == KindRun && e.ParentID == "" && e.ParentRunID == "":
+		// A root run with no orchestrator above it (a provider run on its
+		// own) may be the root of its tree.
 	case e.Kind.Valid() && e.ParentID == "":
 		bad("parent_id is required for kind %q", e.Kind)
 	}

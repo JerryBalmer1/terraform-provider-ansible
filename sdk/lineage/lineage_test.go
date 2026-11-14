@@ -260,7 +260,8 @@ func TestBuildRejects(t *testing.T) {
 	}{
 		{"no plan", []event.Envelope{stage}, "unknown parent"},
 		{"only plan missing", []event.Envelope{}, "no plan event"},
-		{"two plans", []event.Envelope{plan, ev(3, event.KindPlan, "p2", "", event.PlanPayload{Name: "q", Stages: []string{}})}, "two plans"},
+		{"two plans", []event.Envelope{plan, ev(3, event.KindPlan, "p2", "", event.PlanPayload{Name: "q", Stages: []string{}})}, "two roots"},
+		{"plan and root run", []event.Envelope{plan, ev(3, event.KindRun, "r2", "", event.RunPayload{Playbook: "b.yml", Target: event.TargetLocal})}, "two roots"},
 		{"unknown parent", []event.Envelope{plan, ev(1, event.KindStage, "s", "zz", event.StagePayload{Name: "s", Runs: []string{}})}, "unknown parent"},
 		{"wrong parent kind", []event.Envelope{plan, ev(1, event.KindRun, "r1", "p", event.RunPayload{Playbook: "a.yml", Target: event.TargetLocal})}, "cannot sit under"},
 		{"kind conflict", []event.Envelope{plan, stage, ev(5, event.KindRun, "s", "p", event.RunPayload{Playbook: "a.yml", Target: event.TargetLocal})}, "is both"},
@@ -288,5 +289,32 @@ func TestBuildRejects(t *testing.T) {
 	}
 	if _, err := lineage.Build([]event.Envelope{plan, stage, run}); err != nil {
 		t.Fatalf("baseline: %v", err)
+	}
+}
+
+// A stream with no plan builds a tree rooted at its root run (empty
+// parent_id), with spawned child runs nested under spawn nodes.
+func TestBuildRootRun(t *testing.T) {
+	child := ev(5, event.KindRun, "c1", "sp1", event.RunPayload{Playbook: "c.yml", Target: event.TargetLocal, Depth: 1, Budget: 1})
+	child.ParentRunID, child.RootRunID = "r1", "r1"
+	evs := []event.Envelope{
+		ev(0, event.KindRun, "r1", "", event.RunPayload{Playbook: "a.yml", Target: event.TargetLocal}),
+		ev(1, event.KindPlay, "pl1", "r1", event.PlayPayload{Name: "p", Pattern: "all"}),
+		ev(2, event.KindTask, "t1", "pl1", event.TaskPayload{Name: "t", Action: "a"}),
+		ev(3, event.KindSpawn, "sp1", "t1", event.SpawnPayload{ChildRunID: "c1", Playbook: "c.yml", Depth: 1, Budget: 1}),
+		child,
+	}
+	root, err := lineage.Build(evs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if root.Kind != event.KindRun || root.ID != "r1" || root.Name != "a.yml" {
+		t.Fatalf("root = %s %q %q", root.Kind, root.ID, root.Name)
+	}
+	if got := root.Count(); got[event.KindRun] != 2 || got[event.KindSpawn] != 1 || got[event.KindTask] != 1 {
+		t.Fatalf("counts %v", got)
+	}
+	if p := root.Path("c1"); len(p) != 5 {
+		t.Fatalf("path to c1 has %d nodes", len(p))
 	}
 }

@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
+	"path/filepath"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
@@ -50,6 +52,7 @@ type runDataSourceModel struct {
 	Started          types.String `tfsdk:"started"`
 	Finished         types.String `tfsdk:"finished"`
 	LineageSource    types.String `tfsdk:"lineage_source"`
+	EventStream      types.String `tfsdk:"event_stream"`
 	Stats            types.Map    `tfsdk:"stats"`
 	ChangedHosts     types.List   `tfsdk:"changed_hosts"`
 	FailedHosts      types.List   `tfsdk:"failed_hosts"`
@@ -97,6 +100,13 @@ func (d *runDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, re
 			"started":        schema.StringAttribute{Computed: true, MarkdownDescription: "Start time (RFC 3339)."},
 			"finished":       schema.StringAttribute{Computed: true, MarkdownDescription: "End time (RFC 3339)."},
 			"lineage_source": schema.StringAttribute{Computed: true, MarkdownDescription: "`plugin` (lineage.json) or `artifacts` (rebuilt)."},
+			"event_stream": schema.StringAttribute{
+				Computed: true,
+				MarkdownDescription: "Path of the run's event stream, `events.jsonl` in the run directory: one versioned event " +
+					"envelope per line (the public `sdk/event` types, JSON Schema in `schema/`) for the run, its plays and its " +
+					"tasks. `ansible_playbook_run` writes it; null when the run has none (for example a run from an older " +
+					"provider version).",
+			},
 			"stats": schema.MapAttribute{
 				Computed: true, ElementType: runStatsType,
 				MarkdownDescription: "Per-host counts from the play recap: `ok`, `changed`, `failures`, `unreachable`, `skipped`, `rescued`, `ignored`.",
@@ -155,6 +165,7 @@ func (d *runDataSource) Read(ctx context.Context, req datasource.ReadRequest, re
 	m.Dir = types.StringValue(dir)
 	m.Found = types.BoolValue(false)
 	m.Status, m.Playbook, m.Started, m.Finished, m.LineageSource = types.StringNull(), types.StringNull(), types.StringNull(), types.StringNull(), types.StringNull()
+	m.EventStream = types.StringNull()
 	m.RC = types.Int64Null()
 	m.Stats = types.MapNull(runStatsType)
 	m.ChangedHosts, m.FailedHosts, m.UnreachableHosts = strList, strList, strList
@@ -178,6 +189,9 @@ func (d *runDataSource) Read(ctx context.Context, req datasource.ReadRequest, re
 	m.Started = types.StringValue(l.Started)
 	m.Finished = types.StringValue(l.Finished)
 	m.LineageSource = types.StringValue(x.Source)
+	if p := filepath.Join(x.Dir, runEventStreamFile); runIsFile(p) {
+		m.EventStream = types.StringValue(p)
+	}
 
 	stats := map[string]attr.Value{}
 	for host, c := range l.Stats {
@@ -290,4 +304,9 @@ func runQuery(ctx context.Context, program, dir string) (string, error) {
 		return "", err
 	}
 	return string(b), nil
+}
+
+func runIsFile(p string) bool {
+	st, err := os.Stat(p)
+	return err == nil && st.Mode().IsRegular()
 }

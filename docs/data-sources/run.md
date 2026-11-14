@@ -53,6 +53,7 @@ output "site_changed_hosts" {
 - `artifact_data` (String, Sensitive) Data the playbook published with `ansible.builtin.set_stats`, as JSON (`null` when none). Sensitive.
 - `changed_hosts` (List of String) Hosts with at least one change.
 - `dir` (String) The run directory that was read.
+- `event_stream` (String) Path of the run's event stream, `events.jsonl` in the run directory: one versioned event envelope per line (the public `sdk/event` types, JSON Schema in `schema/`) for the run, its plays and its tasks. `ansible_playbook_run` writes it; null when the run has none (for example a run from an older provider version).
 - `failed_hosts` (List of String) Hosts with at least one failed task.
 - `finished` (String) End time (RFC 3339).
 - `found` (Boolean) Whether the run's artifacts exist.

@@ -52,9 +52,10 @@ type slot struct {
 	seq      int64 // highest seq applied
 }
 
-// Root assembles the tree. There must be exactly one plan node, every other
-// node's parent must exist with an allowed kind, and every node must be
-// reachable from the plan.
+// Root assembles the tree. There must be exactly one root: a plan, or, for a
+// stream with no plan (a run started outside an orchestrator), a root run
+// with an empty parent_id. Every other node's parent must exist with an
+// allowed kind, and every node must be reachable from the root.
 func (b *Builder) Root() (*Node, error) {
 	evs := slices.Clone(b.events)
 	slices.SortStableFunc(evs, func(x, y event.Envelope) int {
@@ -90,9 +91,9 @@ func (b *Builder) Root() (*Node, error) {
 	var root *Node
 	for _, id := range order {
 		s := slots[id]
-		if s.node.Kind == event.KindPlan {
+		if s.node.Kind == event.KindPlan || (s.node.Kind == event.KindRun && s.parentID == "") {
 			if root != nil {
-				return nil, fmt.Errorf("lineage: two plans, %q and %q", root.ID, id)
+				return nil, fmt.Errorf("lineage: two roots, %s %q and %s %q", root.Kind, root.ID, s.node.Kind, id)
 			}
 			root = s.node
 			continue
@@ -107,14 +108,14 @@ func (b *Builder) Root() (*Node, error) {
 		p.node.Children = append(p.node.Children, s.node)
 	}
 	if root == nil {
-		return nil, errors.New("lineage: no plan event")
+		return nil, errors.New("lineage: no plan event and no root run")
 	}
 
 	// Anything not reachable from the plan is part of a parent cycle.
 	seen := 0
 	_ = root.Walk(func(*Node, int, []*Node) error { seen++; return nil })
 	if seen != len(slots) {
-		return nil, fmt.Errorf("lineage: %d of %d nodes are not reachable from plan %q (parent cycle)", len(slots)-seen, len(slots), root.ID)
+		return nil, fmt.Errorf("lineage: %d of %d nodes are not reachable from root %q (parent cycle)", len(slots)-seen, len(slots), root.ID)
 	}
 	return root, nil
 }

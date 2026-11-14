@@ -4,7 +4,8 @@
 //
 // The shape is plan > stage > run > play > task. A spawned child run hangs
 // under a spawn node, which itself sits under the task (or run) that spawned
-// it: task > spawn > run > play > task > ...
+// it: task > spawn > run > play > task > ... A stream with no plan (a run
+// started outside an orchestrator) is rooted at its root run instead.
 package lineage
 
 import (
