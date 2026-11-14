@@ -21,8 +21,6 @@ import (
 
 const supported = true
 
-const killGrace = 10 * time.Second
-
 // Run starts `ansible-runner worker --private-data-dir <tmp>` with stdin and
 // stdout attached, enforces the timeouts, and removes the temporary private
 // data dir afterwards. On ctx cancel or timeout the worker's process group
@@ -57,6 +55,10 @@ func (t *Target) Run(ctx context.Context, stdin io.Reader, stdout io.Writer, opt
 	if err := cmd.Start(); err != nil {
 		return -1, fmt.Errorf("local target: start %s: %w", args[0], err)
 	}
+	// With Setpgid the worker leads its own group, so its pid is the pgid.
+	root := opts.Labels[exec.LabelRootRunID]
+	register(root, cmd.Process.Pid)
+	defer unregister(root, cmd.Process.Pid)
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
 
@@ -144,4 +146,18 @@ func shebang(path string) ([]string, error) {
 		return nil, fmt.Errorf("%s has an empty shebang line", path)
 	}
 	return fields, nil
+}
+
+// terminateGroup sends SIGTERM to the process group pgid. A group that is
+// already gone is not an error.
+func terminateGroup(pgid int) error { return signalGroup(pgid, syscall.SIGTERM) }
+
+// killGroup sends SIGKILL to the process group pgid.
+func killGroup(pgid int) error { return signalGroup(pgid, syscall.SIGKILL) }
+
+func signalGroup(pgid int, sig syscall.Signal) error {
+	if err := syscall.Kill(-pgid, sig); err != nil && !errors.Is(err, syscall.ESRCH) {
+		return fmt.Errorf("signal %v to process group %d: %w", sig, pgid, err)
+	}
+	return nil
 }

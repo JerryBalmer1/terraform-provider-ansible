@@ -21,3 +21,9 @@ func (t *Target) Run(context.Context, io.Reader, io.Writer, exec.RunOpts) (int, 
 func (t *Target) LineagePluginInstalled(context.Context) (bool, error) {
 	return false, exec.ErrUnsupported
 }
+
+// The local target never starts a worker on Windows, so nothing is ever
+// registered for Cancel and these are never called.
+func terminateGroup(int) error { return exec.ErrUnsupported }
+
+func killGroup(int) error { return exec.ErrUnsupported }

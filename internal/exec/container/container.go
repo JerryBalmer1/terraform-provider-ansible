@@ -39,6 +39,9 @@ type Target struct {
 	// Notify receives short human-readable notes (for example "pulling
 	// image ..."). It may be nil.
 	Notify func(msg string)
+	// EngineHost is the Docker Engine endpoint Cancel talks to (empty =
+	// DOCKER_HOST / platform default). Run uses RunOpts.EngineHost instead.
+	EngineHost string
 }
 
 var _ exec.Target = (*Target)(nil)
@@ -84,6 +87,9 @@ func (t *Target) Run(ctx context.Context, stdin io.Reader, stdout io.Writer, opt
 	for _, k := range slices.Sorted(maps.Keys(opts.Env)) {
 		env = append(env, k+"="+opts.Env[k])
 	}
+	labels := make(map[string]string, len(opts.Labels)+1)
+	maps.Copy(labels, opts.Labels)
+	labels[Label] = "true"
 	hostCfg := &container.HostConfig{}
 	if t.Network != "" {
 		hostCfg.NetworkMode = container.NetworkMode(t.Network)
@@ -99,7 +105,7 @@ func (t *Target) Run(ctx context.Context, stdin io.Reader, stdout io.Writer, opt
 			OpenStdin:    true,
 			StdinOnce:    true,
 			Tty:          false,
-			Labels:       map[string]string{Label: "true"},
+			Labels:       labels,
 		},
 		HostConfig: hostCfg,
 	})
@@ -289,6 +295,59 @@ func Probe(ctx context.Context, host string) (EngineInfo, error) {
 	return EngineInfo{Version: v.Version, APIVersion: v.APIVersion, OS: v.Os, Arch: v.Arch}, nil
 }
 
-// Cancel STUB (build pass 2 contract roll-out): Lane C implements
-// kill-by-label (exec.LabelRootRunID).
-func (t *Target) Cancel(context.Context, string) error { return exec.ErrNotImplemented }
+// stopTimeout is how long Cancel lets a worker stop (SIGTERM) before the
+// engine kills it.
+const stopTimeout = 10
+
+// engine is the part of the Docker client Cancel uses.
+type engine interface {
+	ContainerList(ctx context.Context, options client.ContainerListOptions) (client.ContainerListResult, error)
+	ContainerStop(ctx context.Context, containerID string, options client.ContainerStopOptions) (client.ContainerStopResult, error)
+	ContainerRemove(ctx context.Context, containerID string, options client.ContainerRemoveOptions) (client.ContainerRemoveResult, error)
+}
+
+// Cancel stops and force-removes every worker container (running or not)
+// on t.EngineHost labelled exec.LabelRootRunID=rootRunID. Run sets that
+// label from RunOpts.Labels. A container that is already gone, or whose
+// removal is already in progress, counts as cancelled, so Cancel is idempotent and returns nil when nothing matches,
+// including for an empty rootRunID.
+func (t *Target) Cancel(ctx context.Context, rootRunID string) error {
+	if rootRunID == "" {
+		return nil
+	}
+	cli, err := NewClient(t.EngineHost)
+	if err != nil {
+		return fmt.Errorf("container target: docker client: %w", err)
+	}
+	defer cli.Close()
+	return cancelByLabel(ctx, cli, rootRunID)
+}
+
+func cancelByLabel(ctx context.Context, eng engine, rootRunID string) error {
+	res, err := eng.ContainerList(ctx, client.ContainerListOptions{
+		All: true,
+		Filters: make(client.Filters).Add("label",
+			Label,
+			exec.LabelRootRunID+"="+rootRunID,
+		),
+	})
+	if err != nil {
+		return fmt.Errorf("container target: cancel %s: list containers: %w", rootRunID, err)
+	}
+	var errs []error
+	for _, c := range res.Items {
+		timeout := stopTimeout
+		if _, err := eng.ContainerStop(ctx, c.ID, client.ContainerStopOptions{Timeout: &timeout}); err != nil && !cerrdefs.IsNotFound(err) {
+			errs = append(errs, fmt.Errorf("stop %s: %w", c.ID, err))
+		}
+		// Conflict: removal already in progress, usually Run's own deferred
+		// cleanup racing this one. The container is going away either way.
+		if _, err := eng.ContainerRemove(ctx, c.ID, client.ContainerRemoveOptions{Force: true, RemoveVolumes: true}); err != nil && !cerrdefs.IsNotFound(err) && !cerrdefs.IsConflict(err) {
+			errs = append(errs, fmt.Errorf("remove %s: %w", c.ID, err))
+		}
+	}
+	if len(errs) > 0 {
+		return fmt.Errorf("container target: cancel %s: %w", rootRunID, errors.Join(errs...))
+	}
+	return nil
+}

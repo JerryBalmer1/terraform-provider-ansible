@@ -8,8 +8,6 @@
 package local
 
 import (
-	"context"
-
 	"github.com/JerryBalmer1/terraform-provider-ansible/internal/exec"
 )
 
@@ -36,7 +34,3 @@ func (t *Target) runner() string {
 	}
 	return "ansible-runner"
 }
-
-// Cancel is not supported for the local target in build pass 2: local runs
-// are a single host subprocess that the action's context already stops.
-func (t *Target) Cancel(context.Context, string) error { return exec.ErrNotImplemented }
