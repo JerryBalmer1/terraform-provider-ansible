@@ -14,6 +14,8 @@
 tfplan
 crash.log
 *.tfvars
+# Rendered per machine from stacks/*/dev.tfrc.tmpl by Invoke-Build Validate
+/stacks/*/dev.tfrc
 
 # ansible-runner artifacts kept locally by runs
 /artifacts/

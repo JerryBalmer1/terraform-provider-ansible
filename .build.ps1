@@ -3,7 +3,16 @@
 # InvokeBuild must already be installed (Install-Module InvokeBuild -Scope CurrentUser); this
 # script never installs anything when it is loaded.
 [CmdletBinding()]
-param()
+param(
+    # The JerryBalmer1/docker provider repo that Install builds; defaults to the sibling checkout.
+    [string]
+    $DockerProviderDir = (Join-Path (Split-Path -Parent $PSScriptRoot) 'terraform-provider-docker'),
+
+    # TestAcc: an EE image for TestAccPlaybookRunE2EContainer (sets ANSIBLE_E2E_IMAGE).
+    # Empty skips that test.
+    [string]
+    $E2EImage = ''
+)
 
 # Same pin as the GNUmakefile and CI.
 $GolangciLint = 'github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0'
@@ -106,22 +115,57 @@ task Lint {
     Write-Host "go vet, golangci-lint, gofmt and terraform fmt ($($tfDirs -join ', ')) are clean." -ForegroundColor Green
 }
 
-# Validates and plans every root config under stacks/. Each stack carries its own dev.tfrc
-# (dev_overrides for the locally built providers), so no terraform init runs. Never applies.
-task Validate {
+# The directory go install writes to: go env GOBIN, else GOPATH\bin.
+function Get-GoBin {
+    $bin = (go env GOBIN).Trim()
+    if ($LASTEXITCODE -ne 0) { throw "go env GOBIN failed with exit code $LASTEXITCODE" }
+    if (-not $bin) {
+        $gopath = (go env GOPATH).Trim()
+        if ($LASTEXITCODE -ne 0) { throw "go env GOPATH failed with exit code $LASTEXITCODE" }
+        # GOPATH may list several directories; go install uses the first.
+        $bin = Join-Path ($gopath -split [IO.Path]::PathSeparator)[0] 'bin'
+    }
+    $bin
+}
+
+# Installs both providers the stacks/ dev overrides point at: this one and JerryBalmer1/docker.
+task Install {
+    Invoke-Native go install, .
+    if (-not (Test-Path -LiteralPath (Join-Path $DockerProviderDir 'go.mod') -PathType Leaf)) {
+        throw "terraform-provider-docker not found at '$DockerProviderDir'. Pass -DockerProviderDir."
+    }
+    Push-Location -LiteralPath $DockerProviderDir
+    try {
+        Invoke-Native go install, .
+    }
+    finally {
+        Pop-Location
+    }
+    Write-Host "Installed both providers into $(Get-GoBin)." -ForegroundColor Green
+}
+
+# Validates and plans every root config under stacks/. Each stack's dev.tfrc (gitignored) is
+# rendered from its committed dev.tfrc.tmpl, with @GOBIN@ replaced by Get-GoBin, so the
+# dev_overrides point at the binaries Install just built and no terraform init runs.
+# Never applies. Opt-in: not part of the default task.
+task Validate Install, {
     $stacks = @(Get-ChildItem -LiteralPath stacks -Directory -ErrorAction SilentlyContinue)
     if (-not $stacks) {
         Write-Host 'No stacks/ directories; nothing to validate.' -ForegroundColor Yellow
         return
     }
     $tf = Resolve-Terraform
+    $goBin = (Get-GoBin) -replace '\\', '/'
     $savedRc = $env:TF_CLI_CONFIG_FILE
     try {
         foreach ($stack in $stacks) {
-            $rc = Join-Path $stack.FullName 'dev.tfrc'
-            if (-not (Test-Path -LiteralPath $rc -PathType Leaf)) {
-                throw "$($stack.Name): dev.tfrc not found at $rc"
+            $tmpl = Join-Path $stack.FullName 'dev.tfrc.tmpl'
+            if (-not (Test-Path -LiteralPath $tmpl -PathType Leaf)) {
+                throw "$($stack.Name): dev.tfrc.tmpl not found at $tmpl"
             }
+            $rc = Join-Path $stack.FullName 'dev.tfrc'
+            (Get-Content -LiteralPath $tmpl -Raw).Replace('@GOBIN@', $goBin) |
+                Set-Content -LiteralPath $rc -Encoding ascii -NoNewline
             $env:TF_CLI_CONFIG_FILE = $rc
             Write-Host "== $($stack.Name)" -ForegroundColor Cyan
             $chdir = "-chdir=$($stack.FullName)"
@@ -145,17 +189,21 @@ task Docs {
     }
 }
 
-# Acceptance tests (TF_ACC=1). They need a container engine (Docker) and an EE image.
+# Acceptance tests (TF_ACC=1). They need a container engine (Docker). -E2EImage sets
+# ANSIBLE_E2E_IMAGE for TestAccPlaybookRunE2EContainer, which skips without it.
 task TestAcc {
     Use-Terraform {
+        $savedImage = $env:ANSIBLE_E2E_IMAGE
         $env:TF_ACC = '1'
+        if ($E2EImage) { $env:ANSIBLE_E2E_IMAGE = $E2EImage }
         try {
             Invoke-Native go test, ./internal/provider/, -run, TestAcc, -count=1, -v, -timeout, 60m
         }
         finally {
             Remove-Item Env:TF_ACC -ErrorAction SilentlyContinue
+            if ($null -eq $savedImage) { Remove-Item Env:ANSIBLE_E2E_IMAGE -ErrorAction SilentlyContinue } else { $env:ANSIBLE_E2E_IMAGE = $savedImage }
         }
     }
 }
 
-task . Build, Lint, Test, Validate
+task . Build, Lint, Test

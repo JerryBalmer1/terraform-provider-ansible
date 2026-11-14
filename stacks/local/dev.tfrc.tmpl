@@ -1,0 +1,12 @@
+# Template for this stack's dev overrides. `Invoke-Build Validate` renders dev.tfrc
+# (gitignored) from it, filling the two override paths below with `go env GOBIN`, or
+# `go env GOPATH`\bin when GOBIN is unset: the directory `Invoke-Build Install`
+# (go install) writes both providers to. With dev_overrides in place, run
+# `terraform plan` without `terraform init`.
+provider_installation {
+  dev_overrides {
+    "JerryBalmer1/ansible" = "@GOBIN@"
+    "JerryBalmer1/docker"  = "@GOBIN@"
+  }
+  direct {}
+}

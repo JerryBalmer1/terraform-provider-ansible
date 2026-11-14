@@ -11,17 +11,30 @@ An end-to-end stack on one Docker host. Everything goes through the Docker Engin
 - `ansible_host`, `ansible_group` and `ansible_inventory` describe those containers.
 - `action "ansible_playbook_run" "site"` runs [playbooks/site.yml](playbooks/site.yml) in a one-shot EE container on the same network. `terraform_data.targets` triggers it after the targets are created or change.
 
-Both providers come from local builds through [dev.tfrc](dev.tfrc) (`dev_overrides`). Skip `terraform init`.
+Both providers come from local builds through `dev.tfrc` (`dev_overrides`). That file is gitignored: it is rendered from [dev.tfrc.tmpl](dev.tfrc.tmpl), with `@GOBIN@` replaced by `go env GOBIN`, or `go env GOPATH` plus `\bin` when GOBIN is unset. Skip `terraform init`.
 
 ## Plan it (PowerShell)
 
-```powershell
-# 1. Build both providers into GOBIN (dev.tfrc points at C:/Users/jlbal/go/bin;
-#    edit it if `go env GOBIN` / `go env GOPATH` differ on your machine).
-Push-Location ..\..            ; go install . ; Pop-Location   # JerryBalmer1/ansible
-Push-Location ..\..\..\terraform-provider-docker ; go install . ; Pop-Location   # JerryBalmer1/docker
+The quick path, from the repo root:
 
-# 2. Use the stack's dev overrides.
+```powershell
+Invoke-Build Validate
+```
+
+`Validate` runs `Install` first: `go install .` in this repo and in `..\terraform-provider-docker` (pass `-DockerProviderDir <path>` for another checkout). It then renders `dev.tfrc` and runs `terraform validate` and `terraform plan` in every directory under `stacks/`. It never applies, and it is not part of the default `Invoke-Build` task.
+
+By hand, from this directory:
+
+```powershell
+# 1. Build both providers into GOBIN.
+Push-Location ..\..                               ; go install . ; Pop-Location   # JerryBalmer1/ansible
+Push-Location ..\..\..\terraform-provider-docker  ; go install . ; Pop-Location   # JerryBalmer1/docker
+
+# 2. Render dev.tfrc from the template and use it.
+$bin = go env GOBIN
+if (-not $bin) { $bin = Join-Path ((go env GOPATH) -split [IO.Path]::PathSeparator)[0] 'bin' }
+(Get-Content .\dev.tfrc.tmpl -Raw).Replace('@GOBIN@', ($bin -replace '\\', '/')) |
+    Set-Content .\dev.tfrc -Encoding ascii -NoNewline
 $env:TF_CLI_CONFIG_FILE = (Resolve-Path .\dev.tfrc).Path
 
 # 3. SSH key pair for the run. The public key goes into the targets; the private

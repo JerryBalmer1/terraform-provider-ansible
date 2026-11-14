@@ -11,7 +11,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
 )
 
-// TestPlaybookRunE2EContainer runs a real playbook end to end: real stream
+// TestAccPlaybookRunE2EContainer runs a real playbook end to end: real stream
 // codec, Docker Engine, `ansible-runner worker` in an EE image, lineage
 // plugin, then data "ansible_run" on the next plan.
 //
@@ -19,7 +19,7 @@ import (
 // and the lineage plugin installed, and a writable /runner. Step 1 runs the
 // playbook; step 2 re-plans the same config, so the data source (read at
 // plan time, before actions) now sees the run.
-func TestPlaybookRunE2EContainer(t *testing.T) {
+func TestAccPlaybookRunE2EContainer(t *testing.T) {
 	image := os.Getenv("ANSIBLE_E2E_IMAGE")
 	if image == "" {
 		t.Skip("set ANSIBLE_E2E_IMAGE to an EE image to run the end-to-end test")
