@@ -6,12 +6,14 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hashicorp/terraform-plugin-framework/action"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
@@ -201,6 +203,118 @@ func TestPlaybookRunActionFailure(t *testing.T) {
 		Config:      playbookRunConfig(body),
 		ExpectError: regexp.MustCompile(`(?s)Playbook run failed.*Failed hosts: h2.*failed: \[h2\] TASK \[fail on h2\]: boom on h2`),
 	}))
+}
+
+// TestPlaybookRunActionLabels checks that every run hands the target the
+// root-run lineage labels, so Cancel can find the worker by root run id.
+// It also checks a normal (failed) completion never calls Cancel.
+func TestPlaybookRunActionLabels(t *testing.T) {
+	tgt := &fakeTarget{output: scenario(true, ""), code: 2}
+	rec := useFakes(t, tgt)
+	body := fmt.Sprintf(`
+    content       = %q
+    playbook      = "site.yml"
+    run_id        = "lbl-1"
+    artifacts_dir = %q
+    target = { container = { image = %q } }
+`, hclPath(writeProject(t)), hclPath(t.TempDir()), testImage)
+	resource.UnitTest(t, runTestCase(resource.TestStep{
+		Config:      playbookRunConfig(body),
+		ExpectError: regexp.MustCompile(`Playbook run failed`),
+	}))
+
+	rec.mu.Lock()
+	got := rec.opts.Labels
+	rec.mu.Unlock()
+	want := map[string]string{
+		exec.LabelRunID:       "lbl-1",
+		exec.LabelRootRunID:   "lbl-1",
+		exec.LabelParentRunID: "",
+		exec.LabelDepth:       "0",
+	}
+	if !maps.Equal(got, want) {
+		t.Fatalf("labels = %v, want %v", got, want)
+	}
+	if c := tgt.cancelled(); len(c) != 0 {
+		t.Fatalf("Cancel called on a normal completion: %v", c)
+	}
+}
+
+// TestPlaybookRunExecuteCancel checks when execute calls target.Cancel: on a
+// target timeout and on context cancellation (with the root run id), never on
+// a normal success or failure, and that a failing Cancel is only a warning.
+func TestPlaybookRunExecuteCancel(t *testing.T) {
+	labels := exec.Lineage{RunID: "c1", RootRunID: "c1"}.Labels()
+	cases := map[string]struct {
+		tgt         *fakeTarget
+		cancelCtx   bool
+		wantCancels []string
+		wantError   string
+		wantWarning string
+	}{
+		"success": {tgt: &fakeTarget{output: scenario(false, "")}},
+		"failure": {tgt: &fakeTarget{output: scenario(true, ""), code: 2}, wantError: "Playbook run failed"},
+		"timeout": {
+			tgt:         &fakeTarget{code: -1, err: &exec.TimeoutError{Kind: exec.TimeoutJob, After: time.Second}},
+			wantCancels: []string{"c1"}, wantError: "Playbook run timed out",
+		},
+		"context cancelled": {
+			tgt:       &fakeTarget{block: true},
+			cancelCtx: true, wantCancels: []string{"c1"}, wantError: "Playbook run cancelled",
+		},
+		"cancel fails": {
+			tgt:         &fakeTarget{code: -1, err: &exec.TimeoutError{Kind: exec.TimeoutIdle, After: time.Second}, cancelErr: errors.New("engine gone")},
+			wantCancels: []string{"c1"}, wantError: "Playbook run timed out", wantWarning: "Could not cancel the aborted run",
+		},
+		"cancel not implemented": {
+			tgt:         &fakeTarget{code: -1, err: &exec.TimeoutError{Kind: exec.TimeoutIdle, After: time.Second}, cancelErr: exec.ErrNotImplemented},
+			wantCancels: []string{"c1"}, wantError: "Playbook run timed out",
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			rec := &fakeRecorder{}
+			tc.tgt.rec = rec
+			a := &playbookRunAction{deps: runDependencies}
+			a.deps.encode = rec.encode
+			a.deps.decode = fakeDecode
+			a.deps.newTarget = func(runTargetConfig) (exec.Target, error) { return tc.tgt, nil }
+
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			if tc.cancelCtx {
+				tc.tgt.started = make(chan struct{})
+				go func() {
+					<-tc.tgt.started
+					cancel()
+				}()
+			}
+			resp := &action.InvokeResponse{}
+			a.execute(ctx, &runPlan{
+				runID: "c1", dir: filepath.Join(t.TempDir(), "c1"),
+				dd:     datadir.DataDir{Project: os.DirFS(writeProject(t))},
+				opts:   exec.RunOpts{Labels: labels},
+				target: runTargetConfig{Kind: runTargetContainer}, scrub: newRunScrubber(nil),
+			}, resp)
+
+			if got := tc.tgt.cancelled(); !slices.Equal(got, tc.wantCancels) {
+				t.Errorf("Cancel calls = %v, want %v", got, tc.wantCancels)
+			}
+			switch {
+			case tc.wantError == "" && resp.Diagnostics.HasError():
+				t.Errorf("unexpected error: %v", resp.Diagnostics)
+			case tc.wantError != "" && (!resp.Diagnostics.HasError() || resp.Diagnostics.Errors()[0].Summary() != tc.wantError):
+				t.Errorf("first error = %v, want %q", resp.Diagnostics.Errors(), tc.wantError)
+			}
+			var warned bool
+			for _, w := range resp.Diagnostics.Warnings() {
+				warned = warned || w.Summary() == "Could not cancel the aborted run"
+			}
+			if warned != (tc.wantWarning != "") {
+				t.Errorf("cancel warning = %v, want %v: %v", warned, tc.wantWarning != "", resp.Diagnostics.Warnings())
+			}
+		})
+	}
 }
 
 func TestPlaybookRunActionValidation(t *testing.T) {

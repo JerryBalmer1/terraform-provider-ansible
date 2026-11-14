@@ -670,6 +670,9 @@ func (a *playbookRunAction) buildRun(ctx context.Context, m *playbookRunModel) (
 		p.dd.VaultID = m.VaultID.ValueString()
 	}
 	p.opts.Env = map[string]string{exec.RunIDEnv: p.runID}
+	// Every run the action starts is a root run; the labels let Cancel find
+	// its worker (and anything it spawns) by LabelRootRunID.
+	p.opts.Labels = exec.Lineage{RunID: p.runID, RootRunID: p.runID}.Labels()
 	return p, diags
 }
 
@@ -739,6 +742,7 @@ func (a *playbookRunAction) execute(ctx context.Context, p *runPlan, resp *actio
 	go func() { _, _ = io.Copy(io.Discard, pr) }()
 	rr := <-done
 	_ = pr.Close()
+	a.cancelOnAbort(ctx, target, p, rr.err, resp)
 
 	// runner's command file (and env.list in containerized runs) hold the
 	// worker's full environment; never keep them.
@@ -753,6 +757,40 @@ func (a *playbookRunAction) execute(ctx context.Context, p *runPlan, resp *actio
 	}
 
 	a.report(ctx, p, res, decErr, rr.code, rr.err, sink, resp)
+}
+
+// runCancelTimeout bounds the clean-up Cancel after an aborted run.
+const runCancelTimeout = 30 * time.Second
+
+// cancelOnAbort calls target.Cancel for the run's root id when the run hit a
+// target timeout or the caller's context was cancelled, so nothing labelled
+// with the run (the worker, anything it spawned) outlives it. The original
+// context is already done in the cancellation case, so Cancel gets a fresh,
+// bounded one. A failed Cancel is a warning; report keeps the timeout or
+// cancellation as the error. Normal completions (success or failure) never
+// call Cancel.
+func (a *playbookRunAction) cancelOnAbort(ctx context.Context, target exec.Target, p *runPlan, runErr error, resp *action.InvokeResponse) {
+	var tErr *exec.TimeoutError
+	if !errors.As(runErr, &tErr) && ctx.Err() == nil {
+		return
+	}
+	root := p.opts.Labels[exec.LabelRootRunID]
+	if root == "" {
+		root = p.runID
+	}
+	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), runCancelTimeout)
+	defer cancel()
+	err := target.Cancel(cctx, root)
+	switch {
+	case err == nil:
+		tflog.Info(ctx, "cancelled the run's workers", map[string]any{"run_id": p.runID, "root_run_id": root})
+	case errors.Is(err, exec.ErrNotImplemented):
+		tflog.Debug(ctx, "target cannot cancel runs", map[string]any{"target": p.target.Kind})
+	default:
+		resp.Diagnostics.AddWarning("Could not cancel the aborted run",
+			fmt.Sprintf("Run %s: cancelling workers labelled %s=%s on the %s target failed: %s. A worker may still be running.",
+				p.runID, exec.LabelRootRunID, root, p.target.Kind, p.scrub.String(err.Error())))
+	}
 }
 
 func (a *playbookRunAction) report(ctx context.Context, p *runPlan, res stream.Result, decErr error, code int, runErr error, sink *playbookRunSink, resp *action.InvokeResponse) {

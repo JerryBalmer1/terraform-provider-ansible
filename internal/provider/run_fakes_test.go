@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -138,12 +139,32 @@ type fakeTarget struct {
 	output []byte
 	code   int
 	err    error
+	// block makes Run wait for its context to end, then return ctx.Err().
+	block bool
+	// started is closed (when set) once Run has consumed stdin.
+	started chan struct{}
+	// cancelErr is returned by Cancel.
+	cancelErr error
+
+	mu      sync.Mutex
+	cancels []string // root run ids passed to Cancel
 }
 
-// Cancel records nothing yet; Lane C (pass 2) extends the fake.
-func (f *fakeTarget) Cancel(context.Context, string) error { return nil }
+// Cancel records the root run id it was asked to cancel.
+func (f *fakeTarget) Cancel(_ context.Context, rootRunID string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.cancels = append(f.cancels, rootRunID)
+	return f.cancelErr
+}
 
-func (f *fakeTarget) Run(_ context.Context, stdin io.Reader, stdout io.Writer, opts exec.RunOpts) (int, error) {
+func (f *fakeTarget) cancelled() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.cancels)
+}
+
+func (f *fakeTarget) Run(ctx context.Context, stdin io.Reader, stdout io.Writer, opts exec.RunOpts) (int, error) {
 	if _, err := io.Copy(io.Discard, stdin); err != nil {
 		return -1, err
 	}
@@ -152,6 +173,13 @@ func (f *fakeTarget) Run(_ context.Context, stdin io.Reader, stdout io.Writer, o
 		f.rec.opts = opts
 		f.rec.runs++
 		f.rec.mu.Unlock()
+	}
+	if f.started != nil {
+		close(f.started)
+	}
+	if f.block {
+		<-ctx.Done()
+		return -1, ctx.Err()
 	}
 	if _, err := stdout.Write(f.output); err != nil {
 		return -1, err
