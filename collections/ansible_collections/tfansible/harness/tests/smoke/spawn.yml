@@ -1,0 +1,55 @@
+---
+# Smoke test for tfansible.harness.spawn: every lineage rule refuses with its
+# reason, and a spawn that passes them fails as not implemented, without a
+# tfansible_spawn record. See the collection README for how to run it.
+#
+# The provider passes the lineage as extra variables; here play vars stand in
+# for them so one task can override tfansible_depth (extra vars cannot be
+# overridden per task).
+- name: Smoke test tfansible.harness.spawn
+  hosts: localhost
+  gather_facts: false
+  vars:
+    tfansible_run_id: smoke-root
+    tfansible_parent_run_id: ""
+    tfansible_root_run_id: smoke-root
+    tfansible_depth: 0
+    tfansible_max_depth: 2
+    tfansible_budget: 2
+    cases:
+      - {name: valid, child: smoke-child-1, budget: 2, msg: "starting the child run is not implemented"}
+      - {name: budget zero, child: smoke-child-1, budget: 0, msg: "budget must be at least 1, got 0"}
+      - {name: budget over parent, child: smoke-child-1, budget: 3, msg: "budget 3 exceeds this run's tfansible_budget 2"}
+      - {name: own run id, child: smoke-root, budget: 1, msg: "equals this run's tfansible_run_id"}
+      - {name: unsafe id, child: "../x", budget: 1, msg: "child_run_id must match"}
+  tasks:
+    - name: Spawn ({{ item.name }})
+      tfansible.harness.spawn:
+        child_run_id: "{{ item.child }}"
+        playbook: child.yml
+        budget: "{{ item.budget }}"
+      loop: "{{ cases }}"
+      register: spawned
+      ignore_errors: true
+
+    - name: Spawn past max_depth
+      tfansible.harness.spawn:
+        child_run_id: smoke-child-2
+        playbook: child.yml
+        budget: 1
+      vars:
+        tfansible_depth: 2
+      register: too_deep
+      ignore_errors: true
+
+    - name: Check each case failed for its reason and returned no spawn record
+      ansible.builtin.assert:
+        that:
+          - item.0 is failed
+          - item.1 in item.0.msg
+          - item.0.tfansible_spawn is not defined
+        quiet: true
+      loop: "{{ spawned.results | zip(cases | map(attribute='msg')) | list
+                + [[too_deep, 'child depth 3 exceeds tfansible_max_depth 2']] }}"
+      loop_control:
+        label: "{{ item.1 }}"

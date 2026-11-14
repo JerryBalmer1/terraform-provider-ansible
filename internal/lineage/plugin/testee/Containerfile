@@ -2,9 +2,12 @@
 # Users build EEs with ansible_execution_environment (include_lineage_plugin = true).
 #
 # ansible-core and ansible-runner on UBI 9 Python 3.12, plus the provider's lineage plugin
-# (../ansible_runner_lineage), with a world-writable /runner for the worker's private data dir.
+# (../ansible_runner_lineage) and the tfansible.harness collection, with a world-writable /runner
+# for the worker's private data dir.
 #
-# Build (from the repo root; the build context is internal/lineage so COPY plugin works):
+# Build (from the repo root; the build context is internal/lineage so COPY plugin works, and the
+# named context "harness" is the collection:
+# --build-context harness=collections/ansible_collections/tfansible/harness):
 #   Invoke-Build EEImage                      # tags tfansible-test-ee:dev
 #   Invoke-Build TestAcc -E2EImage tfansible-test-ee:dev
 # The pins below are build ARGs; override them with docker build --build-arg.
@@ -21,8 +24,12 @@ RUN pip install -q --disable-pip-version-check \
         ansible-runner==${ANSIBLE_RUNNER_VERSION} \
         setuptools
 COPY plugin /tmp/plugin
+# /usr/share/ansible/collections is on ansible-core's default COLLECTIONS_PATHS.
+COPY --from=harness . /usr/share/ansible/collections/ansible_collections/tfansible/harness
 RUN pip install -q --disable-pip-version-check --no-build-isolation /tmp/plugin \
     && rm -rf /tmp/plugin \
+    && find /usr/share/ansible/collections -type d -exec chmod 0755 {} + \
+    && find /usr/share/ansible/collections -type f -exec chmod 0644 {} + \
     && mkdir -p /runner \
     && chmod 0777 /runner
 USER 1001
