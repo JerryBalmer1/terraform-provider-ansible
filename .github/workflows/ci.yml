@@ -1,6 +1,8 @@
 # Build, lint, unit tests (root module and sdk/, with the sdk schema drift check) and a docs
-# drift check. Acceptance tests (TF_ACC=1)
-# need a container engine and an EE image and are not run here.
+# drift check. The ee job builds the test EE image and runs the tfansible.harness tests in it;
+# the acceptance job runs the acceptance tests (TF_ACC=1) against that image, so the end-to-end
+# container and spawn tests run. The opt-in docker-build tests (ANSIBLE_ACC_E2E, ANSIBLE_EE_BUILD)
+# are not run here.
 name: CI
 
 on:
@@ -96,3 +98,79 @@ jobs:
         with:
           version: "~> v2"
           args: check
+
+  # Same commands as `Invoke-Build EEImage` and `Invoke-Build Harness`. `docker build
+  # --build-context` needs BuildKit, which is Docker Engine's default builder since 23.0
+  # (https://docs.docker.com/build/buildkit/); ubuntu-24.04 ships Docker 28 with Buildx
+  # (https://github.com/actions/runner-images/blob/main/images/ubuntu/Ubuntu2404-Readme.md),
+  # so no setup-buildx step is needed.
+  ee:
+    name: test EE image and tfansible.harness
+    runs-on: ubuntu-24.04
+    env:
+      EE_IMAGE: tfansible-test-ee:dev
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: docker build
+        run: |
+          docker build -f internal/lineage/plugin/testee/Containerfile \
+            --build-context harness=collections/ansible_collections/tfansible/harness \
+            -t "$EE_IMAGE" internal/lineage
+          docker image inspect --format '{{.Id}}' "$EE_IMAGE"
+
+      # The collection source is mounted read-only, so the run tests the source, not the copy
+      # baked into the image.
+      - name: tfansible.harness unit tests and smoke playbook
+        run: |
+          mount="$PWD/collections/ansible_collections/tfansible/harness:/c/ansible_collections/tfansible/harness:ro"
+          docker run --rm -e PYTHONDONTWRITEBYTECODE=1 -v "$mount" -w /tmp \
+            -e PYTHONPATH=/c --entrypoint python "$EE_IMAGE" \
+            -m unittest -v ansible_collections.tfansible.harness.tests.unit.plugins.action.test_spawn
+          docker run --rm -e PYTHONDONTWRITEBYTECODE=1 -v "$mount" -w /tmp \
+            -e ANSIBLE_COLLECTIONS_PATH=/c --entrypoint ansible-playbook "$EE_IMAGE" \
+            /c/ansible_collections/tfansible/harness/tests/smoke/spawn.yml
+
+      - name: docker save
+        run: docker save "$EE_IMAGE" | gzip > tfansible-test-ee.tar.gz
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tfansible-test-ee
+          path: tfansible-test-ee.tar.gz
+          retention-days: 1
+          if-no-files-found: error
+
+  # Same command as `Invoke-Build TestAcc -E2EImage tfansible-test-ee:dev`. The container target
+  # inspects the image before pulling, so the loaded image is used as is.
+  acceptance:
+    name: acceptance (terraform latest)
+    needs: ee
+    runs-on: ubuntu-24.04
+    env:
+      ANSIBLE_E2E_IMAGE: tfansible-test-ee:dev
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: latest
+          terraform_wrapper: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tfansible-test-ee
+
+      - name: docker load
+        run: |
+          gunzip -c tfansible-test-ee.tar.gz | docker load
+          docker image inspect --format '{{.Id}}' "$ANSIBLE_E2E_IMAGE"
+
+      - name: go test (TF_ACC=1)
+        env:
+          TF_ACC: "1"
+        run: go test ./internal/provider/ -run TestAcc -count=1 -v -timeout 60m
