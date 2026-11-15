@@ -3,13 +3,13 @@
 page_title: "ansible_controller_runtime Data Source - ansible"
 subcategory: ""
 description: |-
-  Checks whether this controller can run playbooks on an execution target, without running anything. container asks the Docker Engine for its version (and requires a Linux-containers engine); local needs a POSIX controller with ansible-runner on PATH and is always invalid on native Windows; receptor is not implemented yet.
+  Checks whether this controller can run playbooks on an execution target, without running anything. container asks the Docker Engine for its version (and requires a Linux-containers engine); local needs a POSIX controller with ansible-runner on PATH and is always invalid on native Windows; receptor is not supported yet and always reports valid = false.
   An invalid runtime is reported through valid and reason. Set require_valid = true to turn it into an error.
 ---
 
 # ansible_controller_runtime (Data Source)
 
-Checks whether this controller can run playbooks on an execution target, without running anything. `container` asks the Docker Engine for its version (and requires a Linux-containers engine); `local` needs a POSIX controller with `ansible-runner` on PATH and is always invalid on native Windows; `receptor` is not implemented yet.
+Checks whether this controller can run playbooks on an execution target, without running anything. `container` asks the Docker Engine for its version (and requires a Linux-containers engine); `local` needs a POSIX controller with `ansible-runner` on PATH and is always invalid on native Windows; `receptor` is not supported yet and always reports `valid = false`.
 
 An invalid runtime is reported through `valid` and `reason`. Set `require_valid = true` to turn it into an error.
 
@@ -34,7 +34,7 @@ output "docker_engine" {
 
 ### Required
 
-- `execution_target` (String) `container`, `local` or `receptor`.
+- `execution_target` (String) `container` or `local`. `receptor` is accepted but not supported yet.
 
 ### Optional
 

@@ -16,6 +16,7 @@ import (
 	"github.com/JerryBalmer1/terraform-provider-ansible/internal/exec"
 	"github.com/JerryBalmer1/terraform-provider-ansible/internal/exec/container"
 	"github.com/JerryBalmer1/terraform-provider-ansible/internal/exec/local"
+	"github.com/JerryBalmer1/terraform-provider-ansible/internal/exec/receptor"
 	"github.com/JerryBalmer1/terraform-provider-ansible/internal/runner/stream"
 )
 
@@ -36,7 +37,10 @@ var runIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 const (
 	runTargetContainer = "container"
 	runTargetLocal     = "local"
-	runTargetReceptor  = "receptor"
+	// runTargetReceptor is in the schema but not supported yet: validation
+	// rejects it with receptor.NotSupportedMessage and receptor.NewTarget
+	// always fails.
+	runTargetReceptor = "receptor"
 )
 
 // runDeps are the seams the run types use. Tests swap runDependencies.
@@ -87,7 +91,11 @@ func runNewTarget(t runTargetConfig) (exec.Target, error) {
 	case runTargetLocal:
 		return &local.Target{RunnerPath: t.RunnerPath}, nil
 	case runTargetReceptor:
-		return nil, fmt.Errorf("receptor target: %w", exec.ErrNotImplemented)
+		return receptor.NewTarget(receptor.Config{
+			Endpoint: t.Endpoint, Node: t.Node, WorkType: t.WorkType,
+			CACertFile: t.CACertFile, ClientCertFile: t.ClientCertFile, ClientKeyFile: t.ClientKeyFile, ServerName: t.ServerName,
+			Sign: t.Sign,
+		})
 	}
 	return nil, fmt.Errorf("unknown target %q", t.Kind)
 }

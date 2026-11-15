@@ -474,7 +474,7 @@ func TestPlaybookRunActionValidation(t *testing.T) {
     playbook = "site.yml"
     run_id = "t"
     target = { receptor = { endpoint = "tcp://r:1" } }`, content),
-			want: `receptor target is not implemented`,
+			want: `receptor target is not supported yet`,
 		},
 		"two targets": {
 			body: fmt.Sprintf(`content = %q

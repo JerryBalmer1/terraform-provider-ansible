@@ -35,7 +35,6 @@ resource "ansible_execution_environment" "base" {
   }
 
   include_lineage_plugin = true
-  include_receptor       = true
 
   additional_build_steps = {
     append_final = ["RUN $PKGMGR install -y openssh-clients && $PKGMGR clean all"]

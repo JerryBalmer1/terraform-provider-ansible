@@ -11,6 +11,8 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/datasource/schema"
 	tfpath "github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/types"
+
+	"github.com/JerryBalmer1/terraform-provider-ansible/internal/exec/receptor"
 )
 
 // controllerRuntimeDataSource is ansible_controller_runtime: checks whether
@@ -56,12 +58,12 @@ func (d *controllerRuntimeDataSource) Schema(_ context.Context, _ datasource.Sch
 	resp.Schema = schema.Schema{
 		MarkdownDescription: "Checks whether this controller can run playbooks on an execution target, without running anything. " +
 			"`container` asks the Docker Engine for its version (and requires a Linux-containers engine); `local` needs a POSIX " +
-			"controller with `ansible-runner` on PATH and is always invalid on native Windows; `receptor` is not implemented yet.\n\n" +
+			"controller with `ansible-runner` on PATH and is always invalid on native Windows; `receptor` is not supported yet and always reports `valid = false`.\n\n" +
 			"An invalid runtime is reported through `valid` and `reason`. Set `require_valid = true` to turn it into an error.",
 		Attributes: map[string]schema.Attribute{
 			"execution_target": schema.StringAttribute{
 				Required:            true,
-				MarkdownDescription: "`container`, `local` or `receptor`.",
+				MarkdownDescription: "`container` or `local`. `receptor` is accepted but not supported yet.",
 			},
 			"engine_host": schema.StringAttribute{
 				Optional:            true,
@@ -150,7 +152,7 @@ func (d *controllerRuntimeDataSource) Read(ctx context.Context, req datasource.R
 			m.LineagePlugin = types.BoolValue(ok)
 		}
 	case runTargetReceptor:
-		valid, reason = false, "the receptor target is not implemented in this provider release"
+		valid, reason = false, receptor.NotSupportedMessage
 	}
 	m.Valid = types.BoolValue(valid)
 	m.Reason = types.StringValue(reason)

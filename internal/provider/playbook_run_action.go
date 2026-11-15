@@ -25,6 +25,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-log/tflog"
 
 	"github.com/JerryBalmer1/terraform-provider-ansible/internal/exec"
+	"github.com/JerryBalmer1/terraform-provider-ansible/internal/exec/receptor"
 	"github.com/JerryBalmer1/terraform-provider-ansible/internal/lineage"
 	"github.com/JerryBalmer1/terraform-provider-ansible/internal/runner/datadir"
 	"github.com/JerryBalmer1/terraform-provider-ansible/internal/runner/stream"
@@ -150,7 +151,7 @@ func (a *playbookRunAction) Schema(_ context.Context, _ action.SchemaRequest, re
 	resp.Schema = schema.Schema{
 		MarkdownDescription: "Runs an Ansible playbook with `ansible-runner worker` on an execution target. " +
 			"The provider builds the runner private data directory in memory, streams it to the worker " +
-			"(a one-shot container from the execution environment image, a POSIX host subprocess, or later a receptor mesh), " +
+			"(a one-shot container from the execution environment image, or a POSIX host subprocess; the receptor target is not supported yet), " +
 			"reports each play, task and host result as progress, and keeps the artifacts under " +
 			"`<artifacts_dir>/<run_id>`. A failed run becomes an error diagnostic listing the failed and unreachable " +
 			"hosts and the last failing task per host.\n\n" +
@@ -176,7 +177,7 @@ func (a *playbookRunAction) Schema(_ context.Context, _ action.SchemaRequest, re
 			},
 			"target": schema.SingleNestedAttribute{
 				Required:            true,
-				MarkdownDescription: "Where the worker runs. Set exactly one of `container`, `local` or `receptor`.",
+				MarkdownDescription: "Where the worker runs. Set exactly one of `container` or `local`. `receptor` is not supported yet.",
 				Attributes: map[string]schema.Attribute{
 					"container": schema.SingleNestedAttribute{
 						Optional: true,
@@ -214,7 +215,7 @@ func (a *playbookRunAction) Schema(_ context.Context, _ action.SchemaRequest, re
 					},
 					"receptor": schema.SingleNestedAttribute{
 						Optional:            true,
-						MarkdownDescription: "Submit the run as receptor work. **Not implemented in this release**; configuring it is a validation error.",
+						MarkdownDescription: "**Not supported yet.** Reserved for submitting the run as receptor work; configuring it fails validation with \"receptor target is not supported yet\". Use `container` or `local`.",
 						Attributes: map[string]schema.Attribute{
 							"endpoint":  schema.StringAttribute{Required: true, MarkdownDescription: "Receptor control service (socket path or `tcp://host:port`)."},
 							"node":      schema.StringAttribute{Optional: true, MarkdownDescription: "Node that runs the work."},
@@ -454,7 +455,7 @@ func (a *playbookRunAction) validateTarget(ctx context.Context, m *playbookRunMo
 	slices.Sort(chosen)
 	if !unknown && len(chosen) != 1 {
 		diags.AddAttributeError(tfpath.Root("target"), "Invalid target",
-			fmt.Sprintf("Set exactly one of target.container, target.local or target.receptor (found %d: %s).", len(chosen), strings.Join(chosen, ", ")))
+			fmt.Sprintf("Set exactly one of target.container or target.local (found %d: %s).", len(chosen), strings.Join(chosen, ", ")))
 		return
 	}
 	if !t.Local.IsNull() && !t.Local.IsUnknown() && a.deps.goos == "windows" {
@@ -463,8 +464,8 @@ func (a *playbookRunAction) validateTarget(ctx context.Context, m *playbookRunMo
 				"Use target.container (Docker Desktop or a WSL2 engine) instead.")
 	}
 	if !t.Receptor.IsNull() && !t.Receptor.IsUnknown() {
-		diags.AddAttributeError(tfpath.Root("target").AtName("receptor"), "The receptor target is not implemented yet",
-			"This provider release accepts the receptor target in the schema but cannot run it. Use target.container or target.local.")
+		diags.AddAttributeError(tfpath.Root("target").AtName("receptor"), "The "+receptor.NotSupportedMessage,
+			"target.receptor is reserved in the schema, but this provider release cannot run receptor work. Use target.container or target.local.")
 	}
 	if !t.Container.IsNull() && !t.Container.IsUnknown() {
 		var c runContainerModel

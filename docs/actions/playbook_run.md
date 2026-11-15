@@ -3,14 +3,14 @@
 page_title: "ansible_playbook_run Action - ansible"
 subcategory: ""
 description: |-
-  Runs an Ansible playbook with ansible-runner worker on an execution target. The provider builds the runner private data directory in memory, streams it to the worker (a one-shot container from the execution environment image, a POSIX host subprocess, or later a receptor mesh), reports each play, task and host result as progress, and keeps the artifacts under <artifacts_dir>/<run_id>. A failed run becomes an error diagnostic listing the failed and unreachable hosts and the last failing task per host.
+  Runs an Ansible playbook with ansible-runner worker on an execution target. The provider builds the runner private data directory in memory, streams it to the worker (a one-shot container from the execution environment image, or a POSIX host subprocess; the receptor target is not supported yet), reports each play, task and host result as progress, and keeps the artifacts under <artifacts_dir>/<run_id>. A failed run becomes an error diagnostic listing the failed and unreachable hosts and the last failing task per host.
   Actions return no values. Read the result on the next plan with the ansible_run data source (same run_id and artifacts_dir).
   Secrets go only into write-only attributes (vault_password, become_password, connection_password, ssh_private_key, secret_extra_vars); Terraform never stores them in the plan, and the provider never writes them to runner's env/envvars or env/extravars. Needs Terraform 1.16 or later.
 ---
 
 # ansible_playbook_run (Action)
 
-Runs an Ansible playbook with `ansible-runner worker` on an execution target. The provider builds the runner private data directory in memory, streams it to the worker (a one-shot container from the execution environment image, a POSIX host subprocess, or later a receptor mesh), reports each play, task and host result as progress, and keeps the artifacts under `<artifacts_dir>/<run_id>`. A failed run becomes an error diagnostic listing the failed and unreachable hosts and the last failing task per host.
+Runs an Ansible playbook with `ansible-runner worker` on an execution target. The provider builds the runner private data directory in memory, streams it to the worker (a one-shot container from the execution environment image, or a POSIX host subprocess; the receptor target is not supported yet), reports each play, task and host result as progress, and keeps the artifacts under `<artifacts_dir>/<run_id>`. A failed run becomes an error diagnostic listing the failed and unreachable hosts and the last failing task per host.
 
 Actions return no values. Read the result on the next plan with the `ansible_run` data source (same `run_id` and `artifacts_dir`).
 
@@ -100,7 +100,7 @@ resource "terraform_data" "web" {
 - `content` (String) Local directory with the project content (playbooks, roles, collections). It becomes runner's `project/` directory. Use `ansible_content.<name>.path`.
 - `playbook` (String) Playbook path relative to `content`, with forward slashes (for example `site.yml`).
 - `run_id` (String) Run identifier: the runner ident, the artifacts sub-directory, and the key `ansible_run` reads, so every run is addressable. Letters, digits, `.`, `_`, `-`; at most 128 characters. It must be a value the next plan can compute again: `data "ansible_run"` reads the run on the *next* plan, so it needs the same ID. Use a value stored in state, for example `"${var.env}-${random_id.run.hex}"` with `random_id` keepers tied to whatever triggers the run, so each new trigger gets a new ID and older runs stay on disk. Do not use `timestamp()`: it changes on every plan, so no later plan can name the run. Re-running with the same `run_id` replaces that run's artifacts.
-- `target` (Attributes) Where the worker runs. Set exactly one of `container`, `local` or `receptor`. (see [below for nested schema](#nestedatt--target))
+- `target` (Attributes) Where the worker runs. Set exactly one of `container` or `local`. `receptor` is not supported yet. (see [below for nested schema](#nestedatt--target))
 
 ### Optional
 
@@ -138,7 +138,7 @@ Optional:
 
 - `container` (Attributes) Run `ansible-runner worker` in a one-shot container through the Docker Engine API. The provider pulls a missing image but never builds one. The container is always removed. (see [below for nested schema](#nestedatt--target--container))
 - `local` (Attributes) Run `ansible-runner worker` as a subprocess on this POSIX controller. Rejected on native Windows. Without the lineage plugin in that Python environment the run still works and the action warns; `ansible_run` then rebuilds the lineage from the artifacts. (see [below for nested schema](#nestedatt--target--local))
-- `receptor` (Attributes) Submit the run as receptor work. **Not implemented in this release**; configuring it is a validation error. (see [below for nested schema](#nestedatt--target--receptor))
+- `receptor` (Attributes) **Not supported yet.** Reserved for submitting the run as receptor work; configuring it fails validation with "receptor target is not supported yet". Use `container` or `local`. (see [below for nested schema](#nestedatt--target--receptor))
 
 <a id="nestedatt--target--container"></a>
 ### Nested Schema for `target.container`

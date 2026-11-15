@@ -164,7 +164,7 @@ func (r *eeResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *r
 			"On top of builder v3 it compiles three extensions away into plain `additional_build_files` and " +
 			"`additional_build_steps.append_final`, so `definition_yaml` is a pure v3 definition: `powershell` " +
 			"(pinned PowerShell plus PSResourceGet modules), `include_lineage_plugin` (the provider's ansible-runner " +
-			"lineage plugin) and `include_receptor` (a pinned receptor binary).\n\n" +
+			"lineage plugin) and `include_receptor` (a pinned receptor binary; the provider's receptor execution target is not supported yet).\n\n" +
 			"Outputs are computed at plan time from local inputs only (no network). Base images must be RPM/dnf " +
 			"based, as ansible-builder requires; UBI 9 (`registry.access.redhat.com/ubi9/ubi`) is the tested family.",
 		Attributes: map[string]schema.Attribute{
@@ -265,7 +265,7 @@ func (r *eeResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *r
 				MarkdownDescription: "Install the provider's ansible-runner lineage plugin (copied to `_build/lineage_plugin/`, then `pip install`ed in the final stage). " +
 					"Runs read their lineage from it. Default `false`."},
 			"include_receptor": schema.BoolAttribute{Optional: true, Computed: true, Default: booldefault.StaticBool(false),
-				MarkdownDescription: "Install receptor " + eeReceptorVersion + " (`/usr/bin/receptor`, from the ansible/receptor GitHub release, sha256-checked) so the image can run as a receptor worker node. Default `false`."},
+				MarkdownDescription: "Install receptor " + eeReceptorVersion + " (`/usr/bin/receptor`, from the ansible/receptor GitHub release, sha256-checked) so the image can run as a receptor worker node. This only installs the binary: the provider's receptor execution target is not supported yet. Default `false`."},
 			"context_path": schema.StringAttribute{Optional: true, Computed: true,
 				MarkdownDescription: "Directory to render into. The provider owns `Containerfile` and `_build/` there and replaces them on every change; " +
 					"other files are left alone. Default `<user cache dir>/terraform-provider-ansible/ee/<first 16 hex of context_sha256>`. " +

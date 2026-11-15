@@ -9,6 +9,6 @@ terraform {
   }
 }
 
-# The provider block has no arguments yet. Execution targets (container, receptor, local)
+# The provider block has no arguments yet. Execution targets (container, local)
 # are chosen per run on the ansible_playbook_run action.
 provider "ansible" {}

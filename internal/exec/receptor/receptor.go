@@ -2,30 +2,43 @@ package receptor
 
 import (
 	"context"
+	"fmt"
 	"io"
 
 	"github.com/JerryBalmer1/terraform-provider-ansible/internal/exec"
 )
 
-// STUB (build pass 2 contract roll-out). Lane B replaces this file.
+// The receptor target is not supported yet. Every entry point returns
+// ErrNotSupported, so a receptor config can never reach a run by accident:
+// ansible_playbook_run rejects target.receptor at validation time, and
+// NewTarget refuses to build a Target if a caller gets past that.
 
-// NewClient STUB.
-func NewClient(context.Context, Config) (Client, error) { return nil, exec.ErrNotImplemented }
+// NotSupportedMessage is the user-facing text of ErrNotSupported. The
+// provider uses it in its validation diagnostics so both say the same thing.
+const NotSupportedMessage = "receptor target is not supported yet"
 
-// NewTarget STUB.
-func NewTarget(cfg Config) (exec.Target, error) { return &Target{Config: cfg}, nil }
+// ErrNotSupported is returned by every function in this package.
+// errors.Is(err, exec.ErrNotImplemented) also matches it.
+var ErrNotSupported = fmt.Errorf("%s: %w", NotSupportedMessage, exec.ErrNotImplemented)
 
-// Target is the receptor execution target.
+// NewClient always fails with ErrNotSupported.
+func NewClient(context.Context, Config) (Client, error) { return nil, ErrNotSupported }
+
+// NewTarget always fails with ErrNotSupported.
+func NewTarget(Config) (exec.Target, error) { return nil, ErrNotSupported }
+
+// Target is the receptor execution target. NewTarget never returns one; a
+// zero Target built by hand fails every call with ErrNotSupported.
 type Target struct {
 	Config Config
 }
 
 var _ exec.Target = (*Target)(nil)
 
-// Run STUB.
+// Run always fails with ErrNotSupported.
 func (t *Target) Run(context.Context, io.Reader, io.Writer, exec.RunOpts) (int, error) {
-	return -1, exec.ErrNotImplemented
+	return -1, ErrNotSupported
 }
 
-// Cancel STUB.
-func (t *Target) Cancel(context.Context, string) error { return exec.ErrNotImplemented }
+// Cancel always fails with ErrNotSupported.
+func (t *Target) Cancel(context.Context, string) error { return ErrNotSupported }

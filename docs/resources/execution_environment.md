@@ -4,7 +4,7 @@ page_title: "ansible_execution_environment Resource - ansible"
 subcategory: ""
 description: |-
   Renders an execution environment (EE) build context: the Containerfile and _build/ directory that ansible-builder create (3.2.0, definition version 3) would write, generated in Go so it works on Windows. The provider never builds the image: point the Docker provider's image build at context_path (with dockerfile = "Containerfile") and use context_sha256 as its rebuild trigger.
-  On top of builder v3 it compiles three extensions away into plain additional_build_files and additional_build_steps.append_final, so definition_yaml is a pure v3 definition: powershell (pinned PowerShell plus PSResourceGet modules), include_lineage_plugin (the provider's ansible-runner lineage plugin) and include_receptor (a pinned receptor binary).
+  On top of builder v3 it compiles three extensions away into plain additional_build_files and additional_build_steps.append_final, so definition_yaml is a pure v3 definition: powershell (pinned PowerShell plus PSResourceGet modules), include_lineage_plugin (the provider's ansible-runner lineage plugin) and include_receptor (a pinned receptor binary; the provider's receptor execution target is not supported yet).
   Outputs are computed at plan time from local inputs only (no network). Base images must be RPM/dnf based, as ansible-builder requires; UBI 9 (registry.access.redhat.com/ubi9/ubi) is the tested family.
 ---
 
@@ -12,7 +12,7 @@ description: |-
 
 Renders an execution environment (EE) build context: the `Containerfile` and `_build/` directory that `ansible-builder create` (3.2.0, definition version 3) would write, generated in Go so it works on Windows. The provider never builds the image: point the Docker provider's image build at `context_path` (with `dockerfile = "Containerfile"`) and use `context_sha256` as its rebuild trigger.
 
-On top of builder v3 it compiles three extensions away into plain `additional_build_files` and `additional_build_steps.append_final`, so `definition_yaml` is a pure v3 definition: `powershell` (pinned PowerShell plus PSResourceGet modules), `include_lineage_plugin` (the provider's ansible-runner lineage plugin) and `include_receptor` (a pinned receptor binary).
+On top of builder v3 it compiles three extensions away into plain `additional_build_files` and `additional_build_steps.append_final`, so `definition_yaml` is a pure v3 definition: `powershell` (pinned PowerShell plus PSResourceGet modules), `include_lineage_plugin` (the provider's ansible-runner lineage plugin) and `include_receptor` (a pinned receptor binary; the provider's receptor execution target is not supported yet).
 
 Outputs are computed at plan time from local inputs only (no network). Base images must be RPM/dnf based, as ansible-builder requires; UBI 9 (`registry.access.redhat.com/ubi9/ubi`) is the tested family.
 
@@ -56,7 +56,6 @@ resource "ansible_execution_environment" "base" {
   }
 
   include_lineage_plugin = true
-  include_receptor       = true
 
   additional_build_steps = {
     append_final = ["RUN $PKGMGR install -y openssh-clients && $PKGMGR clean all"]
@@ -94,7 +93,7 @@ resource "docker_image" "ee" {
 - `exclude` (Attributes) `dependencies.exclude`: drop requirements that collections declare. (see [below for nested schema](#nestedatt--exclude))
 - `galaxy_signatures` (Attributes) Collection signature verification in the galaxy stage (ansible-builder's `--galaxy-*` flags). Without it, verification is disabled. (see [below for nested schema](#nestedatt--galaxy_signatures))
 - `include_lineage_plugin` (Boolean) Install the provider's ansible-runner lineage plugin (copied to `_build/lineage_plugin/`, then `pip install`ed in the final stage). Runs read their lineage from it. Default `false`.
-- `include_receptor` (Boolean) Install receptor 1.6.9 (`/usr/bin/receptor`, from the ansible/receptor GitHub release, sha256-checked) so the image can run as a receptor worker node. Default `false`.
+- `include_receptor` (Boolean) Install receptor 1.6.9 (`/usr/bin/receptor`, from the ansible/receptor GitHub release, sha256-checked) so the image can run as a receptor worker node. This only installs the binary: the provider's receptor execution target is not supported yet. Default `false`.
 - `options` (Attributes) v3 `options`. Unset values take ansible-builder's defaults. (see [below for nested schema](#nestedatt--options))
 - `powershell` (Attributes) Provider extension: install PowerShell (portable glibc build from the GitHub release, sha256-checked) and modules with PSResourceGet `Install-PSResource -Scope AllUsers`. Compiled to `_build/tf-ee/powershell/` plus two `append_final` steps. (see [below for nested schema](#nestedatt--powershell))
 - `python_interpreter` (Attributes) `dependencies.python_interpreter`. UBI 9's default `python3` is 3.9, too old for current ansible-core; set `package_system = "python3.12"` and `python_path = "/usr/bin/python3.12"`. (see [below for nested schema](#nestedatt--python_interpreter))
