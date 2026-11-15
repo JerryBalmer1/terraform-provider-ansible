@@ -753,3 +753,39 @@ func TestMapperRejectedSpawns(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// TestMapperSchemaVersion pins the envelope version the mapper writes: every
+// envelope (run start, play, task, accepted and rejected spawn, final run)
+// carries schema_version 1.1.0. The literal is deliberate, so a bump of
+// event.SchemaVersion has to touch this test.
+func TestMapperSchemaVersion(t *testing.T) {
+	recs := []lineage.SpawnRecord{
+		{ChildRunID: "c1", Playbook: "c1.yml", Depth: 1, MaxDepth: 3, Budget: 4, Status: lineage.SpawnStatusOK,
+			Task: "spawn c1", TaskUUID: "t1", TaskAction: "tfansible.harness.spawn", PlayUUID: "p1", Host: "h1"},
+		{ChildRunID: "c2", Playbook: "c2.yml", Depth: 1, MaxDepth: 3, Budget: 0, Status: lineage.SpawnStatusFailed,
+			Message: "rejected: budget exhausted (tfansible_budget 0)",
+			Task:    "spawn c2", TaskUUID: "t2", TaskAction: "tfansible.harness.spawn", PlayUUID: "p1", Host: "h1"},
+	}
+	envs := mapSpawnRun(t, spawnEvents(t, recs))
+	seen := map[string]int{}
+	for i, e := range envs {
+		if e.SchemaVersion != "1.1.0" {
+			t.Errorf("envelope %d (%s %s %s): schema_version %q, want 1.1.0", i, e.Kind, e.NodeID, e.Status, e.SchemaVersion)
+		}
+		key := string(e.Kind)
+		switch {
+		case e.Kind == event.KindRun && i == 0:
+			key = "run start"
+		case e.Kind == event.KindRun && i == len(envs)-1 && e.Status.Terminal():
+			key = "run final"
+		case e.Kind == event.KindSpawn:
+			key = "spawn " + string(e.Status)
+		}
+		seen[key]++
+	}
+	for _, k := range []string{"run start", "play", "task", "spawn ok", "spawn failed", "run final"} {
+		if seen[k] == 0 {
+			t.Errorf("no %s envelope among %v", k, seen)
+		}
+	}
+}

@@ -100,7 +100,7 @@
       }
     }
   ],
-  "description": "One event about one node of the run tree. schema_version 1.0.0.",
+  "description": "One event about one node of the run tree. schema_version 1.1.0.",
   "properties": {
     "ended_at": {
       "format": "date-time",

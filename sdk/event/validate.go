@@ -3,20 +3,26 @@ package event
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 )
 
-// Validate checks e beyond what the JSON Schema can express: the version
-// major, the lineage fields each kind needs, timestamps, and a strictly
-// decodable payload. It returns every problem found, joined.
+// supportedSchemaVersions lists every envelope schema_version Validate
+// accepts, oldest first; the last one is SchemaVersion. A version is added
+// here when the envelope or a payload schema changes.
+var supportedSchemaVersions = []string{"1.0.0", SchemaVersion}
+
+// Validate checks e beyond what the JSON Schema can express: a known
+// schema_version (see supportedSchemaVersions), the lineage fields each kind
+// needs, timestamps, and a strictly decodable payload. It returns every problem found, joined.
 func (e Envelope) Validate() error {
 	var errs []error
 	bad := func(format string, args ...any) {
 		errs = append(errs, fmt.Errorf("event %q: "+format, append([]any{e.ID}, args...)...))
 	}
 
-	if !strings.HasPrefix(e.SchemaVersion, "1.") {
-		bad("schema_version %q is not 1.x", e.SchemaVersion)
+	if !slices.Contains(supportedSchemaVersions, e.SchemaVersion) {
+		bad("schema_version %q is not supported (want one of %s)", e.SchemaVersion, strings.Join(supportedSchemaVersions, ", "))
 	}
 	if e.ID == "" {
 		bad("id is empty")

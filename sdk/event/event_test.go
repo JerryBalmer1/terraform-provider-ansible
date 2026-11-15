@@ -7,16 +7,25 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/JerryBalmer1/terraform-provider-ansible/sdk/event"
+	"github.com/JerryBalmer1/terraform-provider-ansible/sdk/lineage"
 )
 
+// loadStreams reads the canonical current-version streams. The 1.0.0 stream
+// in testdata/events/v1.0.0 is a separate tree and is not included.
 func loadStreams(t *testing.T) []event.Envelope {
 	t.Helper()
-	files, err := filepath.Glob(filepath.Join("..", "testdata", "events", "*.jsonl"))
+	return loadGlob(t, filepath.Join("..", "testdata", "events", "*.jsonl"))
+}
+
+func loadGlob(t *testing.T, pattern string) []event.Envelope {
+	t.Helper()
+	files, err := filepath.Glob(pattern)
 	if err != nil || len(files) == 0 {
 		t.Fatalf("no testdata streams: %v", err)
 	}
@@ -134,6 +143,57 @@ func TestTestdataValidates(t *testing.T) {
 	}
 }
 
+// The canonical streams are written at the current version.
+func TestTestdataCurrentVersion(t *testing.T) {
+	for _, e := range loadStreams(t) {
+		if e.SchemaVersion != "1.1.0" {
+			t.Errorf("%s: schema_version %q, want 1.1.0", e.ID, e.SchemaVersion)
+		}
+	}
+}
+
+// A stream written at 1.0.0 (before the spawn message field) still validates
+// and still builds into a tree.
+func TestTestdataV100Stream(t *testing.T) {
+	evs := loadGlob(t, filepath.Join("..", "testdata", "events", "v1.0.0", "*.jsonl"))
+	if len(evs) != 14 {
+		t.Fatalf("got %d events, want 14", len(evs))
+	}
+	spawns := 0
+	for _, e := range evs {
+		if e.SchemaVersion != "1.0.0" {
+			t.Errorf("%s: schema_version %q, want 1.0.0", e.ID, e.SchemaVersion)
+		}
+		if err := e.Validate(); err != nil {
+			t.Errorf("%v", err)
+		}
+		if e.Kind == event.KindSpawn {
+			spawns++
+			if bytes.Contains(e.Payload, []byte(`"message"`)) {
+				t.Errorf("%s: a 1.0.0 spawn payload has no message", e.ID)
+			}
+		}
+	}
+	if spawns == 0 {
+		t.Fatal("no spawn events in the 1.0.0 stream")
+	}
+	root, err := lineage.Build(evs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if root.Kind != event.KindRun || root.ID != "r-solo" || root.Status != event.StatusOK {
+		t.Fatalf("root = %+v", root)
+	}
+	want := map[event.Kind]int{event.KindRun: 2, event.KindPlay: 2, event.KindTask: 2, event.KindSpawn: 1}
+	if got := root.Count(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("Count = %v, want %v", got, want)
+	}
+	// run > play > task > spawn > run > play > task
+	if d := root.Depth(); d != 6 {
+		t.Fatalf("Depth = %d, want 6", d)
+	}
+}
+
 func TestTypedDecoders(t *testing.T) {
 	for _, e := range loadStreams(t) {
 		var err error
@@ -188,13 +248,56 @@ func TestValidateRootRunWithoutParent(t *testing.T) {
 	}
 }
 
+// Validate accepts exactly the envelope versions this package knows: 1.0.0
+// streams written before the spawn message existed, and 1.1.0.
+func TestValidateSchemaVersion(t *testing.T) {
+	if event.SchemaVersion != "1.1.0" {
+		t.Fatalf("SchemaVersion = %q, want 1.1.0", event.SchemaVersion)
+	}
+	cases := []struct {
+		version string
+		ok      bool
+	}{
+		{"1.0.0", true},
+		{"1.1.0", true},
+		{"1.2.0", false},
+		{"1.0.1", false},
+		{"2.0.0", false},
+		{"0.9.0", false},
+		{"", false},
+		{"1.1", false},
+		{"1", false},
+		{"v1.1.0", false},
+		{" 1.1.0", false},
+	}
+	for _, c := range cases {
+		t.Run("v="+c.version, func(t *testing.T) {
+			e := validRun()
+			e.SchemaVersion = c.version
+			err := e.Validate()
+			switch {
+			case c.ok && err != nil:
+				t.Fatalf("rejected %q: %v", c.version, err)
+			case !c.ok && err == nil:
+				t.Fatalf("accepted %q", c.version)
+			case !c.ok:
+				msg := err.Error()
+				want := "schema_version " + strconv.Quote(c.version) + " is not supported (want one of 1.0.0, 1.1.0)"
+				if !strings.Contains(msg, want) {
+					t.Fatalf("error %q does not contain %q", msg, want)
+				}
+			}
+		})
+	}
+}
+
 func TestValidateRejects(t *testing.T) {
 	cases := []struct {
 		name string
 		mut  func(*event.Envelope)
 		want string
 	}{
-		{"version 2", func(e *event.Envelope) { e.SchemaVersion = "2.0.0" }, "not 1.x"},
+		{"version 2", func(e *event.Envelope) { e.SchemaVersion = "2.0.0" }, "not supported"},
 		{"no id", func(e *event.Envelope) { e.ID = "" }, "id is empty"},
 		{"unknown kind", func(e *event.Envelope) { e.Kind = "job" }, "unknown kind"},
 		{"unknown status", func(e *event.Envelope) { e.Status = "done" }, "unknown status"},

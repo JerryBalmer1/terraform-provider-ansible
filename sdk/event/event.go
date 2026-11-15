@@ -13,8 +13,10 @@ import (
 )
 
 // SchemaVersion is the envelope version this package writes. Readers accept
-// any 1.x version (see Envelope.Validate).
-const SchemaVersion = "1.0.0"
+// exactly the versions this package knows, 1.0.0 and 1.1.0 (see
+// Envelope.Validate); 1.1.0 added the optional spawn message and allows spawn
+// budget 0 on a rejected (failed) spawn.
+const SchemaVersion = "1.1.0"
 
 // Kind is the level of the run tree an event describes.
 type Kind string
