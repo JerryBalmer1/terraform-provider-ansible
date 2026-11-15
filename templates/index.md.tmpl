@@ -9,6 +9,26 @@ description: |-
 
 {{ .Description | trimspace }}
 
+## Overview
+
+- Playbook runs are an action, [`ansible_playbook_run`](https://registry.terraform.io/providers/JerryBalmer1/ansible/latest/docs/actions/playbook_run). Trigger it from a resource's `lifecycle { action_trigger { ... } }` or with `terraform apply -invoke=action.ansible_playbook_run.<name>`. Each play, task and host result appears as progress; a failed run is an error diagnostic.
+- The worker runs on an execution target chosen per run: `container` (a one-shot container from your EE image, through the Docker Engine API) or `local` (`ansible-runner worker` on a Linux or macOS controller; rejected on Windows). A `receptor` target is not supported yet.
+- Actions write no state. The [`ansible_run`](https://registry.terraform.io/providers/JerryBalmer1/ansible/latest/docs/data-sources/run) data source reads a run back on the next plan: status, per-host stats, failed hosts, and `event_stream`, the path of the run's `events.jsonl`.
+- Inventory is modelled with [`ansible_host`](https://registry.terraform.io/providers/JerryBalmer1/ansible/latest/docs/resources/host), [`ansible_group`](https://registry.terraform.io/providers/JerryBalmer1/ansible/latest/docs/resources/group), [`ansible_group_membership`](https://registry.terraform.io/providers/JerryBalmer1/ansible/latest/docs/resources/group_membership) and [`ansible_inventory`](https://registry.terraform.io/providers/JerryBalmer1/ansible/latest/docs/resources/inventory); project content with [`ansible_content`](https://registry.terraform.io/providers/JerryBalmer1/ansible/latest/docs/resources/content); EE images with [`ansible_execution_environment`](https://registry.terraform.io/providers/JerryBalmer1/ansible/latest/docs/resources/execution_environment), which renders an ansible-builder v3 build context for the Docker provider to build.
+- Secrets come from ephemeral resources ([`ansible_vault`](https://registry.terraform.io/providers/JerryBalmer1/ansible/latest/docs/ephemeral-resources/vault), [`ansible_vault_string`](https://registry.terraform.io/providers/JerryBalmer1/ansible/latest/docs/ephemeral-resources/vault_string), [`ansible_ssh_identity`](https://registry.terraform.io/providers/JerryBalmer1/ansible/latest/docs/ephemeral-resources/ssh_identity)) into the action's write-only arguments, so they never reach state or the plan.
+
+## Requirements
+
+- Terraform 1.16.0 or later.
+- For the `container` target, a Docker Engine (Docker Desktop, Docker in WSL2, a Linux host, or a remote `DOCKER_HOST`).
+- An execution environment image with `ansible-runner` 2.4.x on `PATH`. Build one with `ansible_execution_environment`, or bring your own.
+
+No Ansible or Python is needed on the machine that runs Terraform, unless you use the `local` target.
+
+## Getting started
+
+The [quickstart example](https://github.com/JerryBalmer1/terraform-provider-ansible/tree/main/examples/quickstart) builds an EE image, starts one SSH target container and runs one playbook, using this provider and `kreuzwerker/docker`. The [README](https://github.com/JerryBalmer1/terraform-provider-ansible#readme) covers Windows controllers, OpenTofu support and migrating from `ansible/ansible`. Runs also write a versioned event stream that Go programs can read with the [`sdk` module](https://github.com/JerryBalmer1/terraform-provider-ansible/tree/main/sdk) (`github.com/JerryBalmer1/terraform-provider-ansible/sdk`); its JSON Schemas are in [`schema/`](https://github.com/JerryBalmer1/terraform-provider-ansible/tree/main/schema).
+
 {{ if .HasExamples -}}
 ## Example Usage
 
