@@ -105,36 +105,14 @@ func TestTestdataMatchesSchemas(t *testing.T) {
 		payload[k] = mustCompile(t, c, schemagen.PayloadFile(k))
 	}
 
-	streams, err := filepath.Glob(filepath.Join(testdataDir, "events", "*.jsonl"))
-	if err != nil || len(streams) == 0 {
-		t.Fatalf("no streams: %v", err)
+	// The current-version streams (the plan tree) and, separately, the frozen
+	// 1.0.0 streams under events/v1.0.0. Both validate against today's schema/.
+	// The plan-tree glob is not recursive, so the 1.0.0 streams stay out of it.
+	if n := validateStreams(t, env, payload, filepath.Join(testdataDir, "events", "*.jsonl")); n != 50 {
+		t.Fatalf("validated %d current-version events, want 50", n)
 	}
-	n := 0
-	for _, f := range streams {
-		fh, err := os.Open(f)
-		if err != nil {
-			t.Fatal(err)
-		}
-		sc := bufio.NewScanner(fh)
-		for line := 1; sc.Scan(); line++ {
-			inst, err := jsonschema.UnmarshalJSON(bytes.NewReader(sc.Bytes()))
-			if err != nil {
-				t.Fatalf("%s:%d: %v", f, line, err)
-			}
-			if err := env.Validate(inst); err != nil {
-				t.Errorf("%s:%d: %v", filepath.Base(f), line, err)
-			}
-			// The payload alone, against its kind's schema.
-			obj := inst.(map[string]any)
-			if err := payload[event.Kind(obj["kind"].(string))].Validate(obj["payload"]); err != nil {
-				t.Errorf("%s:%d payload: %v", filepath.Base(f), line, err)
-			}
-			n++
-		}
-		_ = fh.Close()
-	}
-	if n != 50 {
-		t.Fatalf("validated %d events, want 50", n)
+	if n := validateStreams(t, env, payload, filepath.Join(testdataDir, "events", "v1.0.0", "*.jsonl")); n != 14 {
+		t.Fatalf("validated %d v1.0.0 events, want 14", n)
 	}
 
 	planSchema := mustCompile(t, c, schemagen.PlanFile)
@@ -150,6 +128,44 @@ func TestTestdataMatchesSchemas(t *testing.T) {
 	if err := planSchema.Validate(inst); err != nil {
 		t.Fatalf("plan.json: %v", err)
 	}
+}
+
+// validateStreams validates every line of every file matching pattern against
+// the envelope schema and, on its own, the payload against its kind's schema.
+// It returns the number of lines validated.
+func validateStreams(t *testing.T, env *jsonschema.Schema, payload map[event.Kind]*jsonschema.Schema, pattern string) int {
+	t.Helper()
+	streams, err := filepath.Glob(pattern)
+	if err != nil || len(streams) == 0 {
+		t.Fatalf("no streams for %s: %v", pattern, err)
+	}
+	n := 0
+	for _, f := range streams {
+		fh, err := os.Open(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sc := bufio.NewScanner(fh)
+		for line := 1; sc.Scan(); line++ {
+			inst, err := jsonschema.UnmarshalJSON(bytes.NewReader(sc.Bytes()))
+			if err != nil {
+				t.Fatalf("%s:%d: %v", f, line, err)
+			}
+			if err := env.Validate(inst); err != nil {
+				t.Errorf("%s:%d: %v", f, line, err)
+			}
+			obj := inst.(map[string]any)
+			if err := payload[event.Kind(obj["kind"].(string))].Validate(obj["payload"]); err != nil {
+				t.Errorf("%s:%d payload: %v", f, line, err)
+			}
+			n++
+		}
+		if err := sc.Err(); err != nil {
+			t.Fatalf("%s: %v", f, err)
+		}
+		_ = fh.Close()
+	}
+	return n
 }
 
 func TestSchemasReject(t *testing.T) {
