@@ -12,6 +12,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
 	"github.com/hashicorp/terraform-plugin-framework/datasource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/diag"
 	tfpath "github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/itchyny/gojq"
@@ -42,6 +43,7 @@ var runStatsType = types.ObjectType{AttrTypes: map[string]attr.Type{
 
 type runDataSourceModel struct {
 	RunID            types.String `tfsdk:"run_id"`
+	RootRunID        types.String `tfsdk:"root_run_id"`
 	ArtifactsDir     types.String `tfsdk:"artifacts_dir"`
 	Query            types.String `tfsdk:"query"`
 	Found            types.Bool   `tfsdk:"found"`
@@ -70,7 +72,8 @@ func (d *runDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, re
 	resp.Schema = schema.Schema{
 		MarkdownDescription: "Reads back a past `ansible_playbook_run` from its artifacts on this controller: status, rc, " +
 			"per-host stats and host lists from the run lineage record (`lineage.json`, written by the provider's runner plugin). " +
-			"Without a lineage record it rebuilds the same fields from runner's `status` and `rc` files and `job_events`.\n\n" +
+			"Without a lineage record it rebuilds the same fields from runner's `status` and `rc` files and `job_events`. " +
+			"With `root_run_id` it reads any run of a run tree, including the child runs a playbook spawned.\n\n" +
 			"Data sources read during plan, before actions run, so this shows the run from the **previous** apply. " +
 			"A run that does not exist yet is not an error: `found` is false and the other outputs are null.\n\n" +
 			"Outputs derived from event content (`lineage`, `artifact_data`, `query_result`) are sensitive, because tasks can " +
@@ -79,7 +82,17 @@ func (d *runDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, re
 			"run_id": schema.StringAttribute{
 				Optional: true,
 				MarkdownDescription: "The action's `run_id`. The run is read from `<artifacts_dir>/<run_id>`. " +
-					"Set `run_id`, `artifacts_dir`, or both.",
+					"Set `run_id`, `artifacts_dir`, or both. With `root_run_id`, any run of that run tree: the root, " +
+					"or a child or grandchild run the root's playbook spawned.",
+			},
+			"root_run_id": schema.StringAttribute{
+				Optional: true,
+				MarkdownDescription: "The `run_id` of the run tree's root run (the action's `run_id`). With it, `run_id` names " +
+					"any run in that tree (the root itself, a child, a grandchild): the tree is walked from " +
+					"`<artifacts_dir>/<root_run_id>` along each run's lineage `children`, and a spawned run is read from " +
+					"`<artifacts_dir>/<root_run_id>/<run_id>` (where the action writes it), falling back to " +
+					"`<artifacts_dir>/<run_id>`. A run that is not in the tree, or is listed but left no artifacts, is " +
+					"`found = false`. Requires `run_id`. Without it, `run_id` is read from `<artifacts_dir>/<run_id>`.",
 			},
 			"artifacts_dir": schema.StringAttribute{
 				Optional: true,
@@ -143,6 +156,14 @@ func (d *runDataSource) ValidateConfig(ctx context.Context, req datasource.Valid
 		resp.Diagnostics.AddAttributeError(tfpath.Root("run_id"), "Invalid run_id",
 			fmt.Sprintf("run_id must match %s; got %q.", runIDPattern, s.ValueString()))
 	}
+	if s := m.RootRunID; !s.IsNull() && !s.IsUnknown() && !runIDPattern.MatchString(s.ValueString()) {
+		resp.Diagnostics.AddAttributeError(tfpath.Root("root_run_id"), "Invalid root_run_id",
+			fmt.Sprintf("root_run_id must match %s; got %q.", runIDPattern, s.ValueString()))
+	}
+	if r := m.RootRunID; !r.IsNull() && !r.IsUnknown() && m.RunID.IsNull() {
+		resp.Diagnostics.AddAttributeError(tfpath.Root("root_run_id"), "root_run_id requires run_id",
+			"root_run_id selects a run tree; set run_id to the run of that tree to read (root_run_id itself for the root).")
+	}
 	if q := m.Query; !q.IsNull() && !q.IsUnknown() {
 		if _, err := gojq.Parse(q.ValueString()); err != nil {
 			resp.Diagnostics.AddAttributeError(tfpath.Root("query"), "Invalid jq query", err.Error())
@@ -171,16 +192,51 @@ func (d *runDataSource) Read(ctx context.Context, req datasource.ReadRequest, re
 	m.ChangedHosts, m.FailedHosts, m.UnreachableHosts = strList, strList, strList
 	m.Lineage, m.ArtifactData, m.QueryResult = types.StringNull(), types.StringNull(), types.StringNull()
 
-	l, x, err := lineage.ReadExtra(dir)
-	if errors.Is(err, fs.ErrNotExist) {
-		resp.Diagnostics.Append(resp.State.Set(ctx, &m)...)
-		return
+	var (
+		l   lineage.Record
+		x   lineage.Extra
+		err error
+	)
+	if root := m.RootRunID.ValueString(); root != "" {
+		var found bool
+		l, x, found, dir, err = runReadTreeNode(m.ArtifactsDir.ValueString(), root, m.RunID.ValueString())
+		m.Dir = types.StringValue(dir)
+		if err != nil {
+			resp.Diagnostics.AddError("Cannot read the run tree", err.Error())
+			return
+		}
+		if !found {
+			resp.Diagnostics.Append(resp.State.Set(ctx, &m)...)
+			return
+		}
+	} else {
+		l, x, err = lineage.ReadExtra(dir)
+		if errors.Is(err, fs.ErrNotExist) {
+			resp.Diagnostics.Append(resp.State.Set(ctx, &m)...)
+			return
+		}
+		if err != nil {
+			resp.Diagnostics.AddError("Cannot read the run", err.Error())
+			return
+		}
 	}
-	if err != nil {
-		resp.Diagnostics.AddError("Cannot read the run", err.Error())
-		return
-	}
+	resp.Diagnostics.Append(runFillFound(&m, l, x)...)
 
+	if q := m.Query.ValueString(); q != "" {
+		out, err := runQuery(ctx, q, x.Dir)
+		if err != nil {
+			resp.Diagnostics.AddAttributeError(tfpath.Root("query"), "Query failed", err.Error())
+			return
+		}
+		m.QueryResult = types.StringValue(out)
+	}
+	resp.Diagnostics.Append(resp.State.Set(ctx, &m)...)
+}
+
+// runFillFound sets the outputs of a run that was found from its lineage
+// record and extra fields. query_result is left to the caller.
+func runFillFound(m *runDataSourceModel, l lineage.Record, x lineage.Extra) diag.Diagnostics {
+	var diags diag.Diagnostics
 	m.Found = types.BoolValue(true)
 	m.Dir = types.StringValue(x.Dir)
 	m.Status = types.StringValue(l.Status)
@@ -199,12 +255,12 @@ func (d *runDataSource) Read(ctx context.Context, req datasource.ReadRequest, re
 		for _, k := range lineage.Counters {
 			vals[k] = types.Int64Value(int64(c[k]))
 		}
-		obj, diags := types.ObjectValue(runStatsType.AttrTypes, vals)
-		resp.Diagnostics.Append(diags...)
+		obj, d := types.ObjectValue(runStatsType.AttrTypes, vals)
+		diags.Append(d...)
 		stats[host] = obj
 	}
-	statsVal, diags := types.MapValue(runStatsType, stats)
-	resp.Diagnostics.Append(diags...)
+	statsVal, d := types.MapValue(runStatsType, stats)
+	diags.Append(d...)
 	m.Stats = statsVal
 	m.ChangedHosts = runStringList(l.ChangedHosts)
 	m.FailedHosts = runStringList(l.FailedHosts)
@@ -231,16 +287,59 @@ func (d *runDataSource) Read(ctx context.Context, req datasource.ReadRequest, re
 	m.Lineage = types.StringValue(string(b))
 	ad, _ := json.Marshal(x.ArtifactData)
 	m.ArtifactData = types.StringValue(string(ad))
+	return diags
+}
 
-	if q := m.Query.ValueString(); q != "" {
-		out, err := runQuery(ctx, q, x.Dir)
-		if err != nil {
-			resp.Diagnostics.AddAttributeError(tfpath.Root("query"), "Query failed", err.Error())
-			return
-		}
-		m.QueryResult = types.StringValue(out)
+// runReadTreeNode reads run runID of the run tree rooted at rootRunID under
+// artifactsDir (default runDefaultArtifactsDir) with lineage.ReadTree, which
+// looks up a spawned run at <artifactsDir>/<rootRunID>/<runID>, then
+// <artifactsDir>/<runID>. found is false, with no error, when the root has no
+// artifacts, runID is not in the tree, or runID is listed but left no
+// artifacts. dir is the run's directory when found; otherwise where it was
+// expected: the missing node's Dir, else <artifactsDir>/<rootRunID> for the
+// root and <artifactsDir>/<rootRunID>/<runID> for any other run.
+func runReadTreeNode(artifactsDir, rootRunID, runID string) (l lineage.Record, x lineage.Extra, found bool, dir string, err error) {
+	if artifactsDir == "" {
+		artifactsDir = filepath.FromSlash(runDefaultArtifactsDir)
 	}
-	resp.Diagnostics.Append(resp.State.Set(ctx, &m)...)
+	dir = filepath.Join(artifactsDir, rootRunID)
+	if runID != rootRunID {
+		dir = filepath.Join(dir, runID)
+	}
+	tree, extras, err := lineage.ReadTree(artifactsDir, rootRunID)
+	if errors.Is(err, fs.ErrNotExist) {
+		return l, x, false, dir, nil
+	}
+	if err != nil {
+		return l, x, false, dir, err
+	}
+	// The root is the run read from <artifactsDir>/<rootRunID>, whatever
+	// run_id its record carries (a rebuilt record has none of its own).
+	node, ok := tree, runID == rootRunID
+	if !ok {
+		node, ok = runFindNode(tree, runID)
+	}
+	if !ok {
+		return l, x, false, dir, nil
+	}
+	x, ok = extras[runID]
+	if node.Missing || !ok {
+		return l, lineage.Extra{}, false, node.Dir, nil
+	}
+	return node.Record, x, true, x.Dir, nil
+}
+
+// runFindNode returns the node of t whose Record.RunID is runID.
+func runFindNode(t lineage.RunTree, runID string) (lineage.RunTree, bool) {
+	if t.Record.RunID == runID {
+		return t, true
+	}
+	for _, c := range t.Children {
+		if n, ok := runFindNode(c, runID); ok {
+			return n, true
+		}
+	}
+	return lineage.RunTree{}, false
 }
 
 func runStringList(in []string) types.List {

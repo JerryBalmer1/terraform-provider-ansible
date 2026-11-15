@@ -408,6 +408,56 @@ func TestPlaybookRunExecuteCancel(t *testing.T) {
 	}
 }
 
+// TestPlaybookRunReportNamesRootForChild checks that a failed run's read-back
+// hint names root_run_id for a spawned child (data "ansible_run" needs it to
+// find the child under <artifacts_dir>/<root_run_id>/) and not for the root.
+func TestPlaybookRunReportNamesRootForChild(t *testing.T) {
+	cases := map[string]struct {
+		lin  exec.Lineage
+		want string
+	}{
+		"root": {
+			lin:  exec.Lineage{RunID: "top", RootRunID: "top"},
+			want: `Read the result with data "ansible_run" (run_id = "top").`,
+		},
+		"child": {
+			lin:  exec.Lineage{RunID: "kid", ParentRunID: "top", RootRunID: "top", Depth: 1},
+			want: `Read the result with data "ansible_run" (run_id = "kid", root_run_id = "top").`,
+		},
+		"grandchild": {
+			lin:  exec.Lineage{RunID: "grandkid", ParentRunID: "kid", RootRunID: "top", Depth: 2},
+			want: `Read the result with data "ansible_run" (run_id = "grandkid", root_run_id = "top").`,
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			tgt := &fakeTarget{output: scenario(true, ""), code: 2, rec: &fakeRecorder{}}
+			a := &playbookRunAction{deps: runDependencies}
+			a.deps.encode = tgt.rec.encode
+			a.deps.decode = fakeDecode
+			a.deps.newTarget = func(runTargetConfig) (exec.Target, error) { return tgt, nil }
+			resp := &action.InvokeResponse{}
+			status := a.executeRun(context.Background(), &runPlan{
+				runID: tc.lin.RunID, dir: filepath.Join(t.TempDir(), "top", tc.lin.RunID),
+				dd:      datadir.DataDir{Project: os.DirFS(writeProject(t))},
+				opts:    exec.RunOpts{Labels: tc.lin.Labels()},
+				lineage: tc.lin,
+				target:  runTargetConfig{Kind: runTargetContainer}, scrub: newRunScrubber(nil),
+			}, resp)
+			if status != "failed" || !resp.Diagnostics.HasError() {
+				t.Fatalf("status %q, diagnostics %v", status, resp.Diagnostics)
+			}
+			d := resp.Diagnostics.Errors()[0]
+			if d.Summary() != "Playbook run failed" || !strings.Contains(d.Detail(), tc.want) {
+				t.Errorf("error %q: %s\nwant it to contain %s", d.Summary(), d.Detail(), tc.want)
+			}
+			if name == "root" && strings.Contains(d.Detail(), "root_run_id") {
+				t.Errorf("root run's hint names root_run_id: %s", d.Detail())
+			}
+		})
+	}
+}
+
 func TestPlaybookRunActionValidation(t *testing.T) {
 	withRunDeps(t, func(d *runDeps) { d.goos = "windows" })
 	content := hclPath(writeProject(t))

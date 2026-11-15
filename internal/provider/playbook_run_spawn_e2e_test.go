@@ -26,7 +26,8 @@ import (
 // spawn envelope, that the child's events.jsonl exists under the nested
 // <artifacts_dir>/<root>/<child>/ directory, that sdk/lineage.Build over both
 // streams gives root run > play > task > spawn > child run, and that the
-// after-the-fact tree (lineage.ReadTree) agrees.
+// after-the-fact tree (lineage.ReadTree) agrees. A second step reads the
+// child back with data "ansible_run" (run_id = child, root_run_id = root).
 //
 // Needs ANSIBLE_E2E_IMAGE: an image with the lineage plugin and the
 // tfansible.harness collection installed (Invoke-Build EEImage).
@@ -68,7 +69,15 @@ func TestAccPlaybookRunE2ESpawn(t *testing.T) {
 		}
 	}
 	artifacts := t.TempDir()
-	config := playbookRunConfig(fmt.Sprintf(`
+	// The data source reads at plan time, so it sees the child from the
+	// second step on.
+	config := fmt.Sprintf(`
+data "ansible_run" "child" {
+  run_id        = %q
+  root_run_id   = %q
+  artifacts_dir = %q
+}
+`, childID, rootID, hclPath(artifacts)) + playbookRunConfig(fmt.Sprintf(`
     content       = %q
     playbook      = "site.yml"
     inventory     = "all:\n  hosts:\n    h1:\n      ansible_connection: local\n      ansible_python_interpreter: auto_silent\n"
@@ -154,6 +163,26 @@ func TestAccPlaybookRunE2ESpawn(t *testing.T) {
 			}
 			return nil
 		},
+	}, resource.TestStep{
+		Config: config,
+		Check: resource.ComposeAggregateTestCheckFunc(
+			resource.TestCheckResourceAttr("data.ansible_run.child", "found", "true"),
+			resource.TestCheckResourceAttr("data.ansible_run.child", "status", "successful"),
+			resource.TestCheckResourceAttr("data.ansible_run.child", "playbook", "child.yml"),
+			resource.TestCheckResourceAttr("data.ansible_run.child", "lineage_source", "plugin"),
+			resource.TestCheckResourceAttrWith("data.ansible_run.child", "dir", func(v string) error {
+				if want := filepath.Join(artifacts, rootID, childID); filepath.Clean(v) != want {
+					return fmt.Errorf("dir = %s, want %s", v, want)
+				}
+				return nil
+			}),
+			resource.TestCheckResourceAttrWith("data.ansible_run.child", "event_stream", func(v string) error {
+				if want := filepath.Join(artifacts, rootID, childID, runEventStreamFile); filepath.Clean(v) != want {
+					return fmt.Errorf("event_stream = %s, want %s", v, want)
+				}
+				return nil
+			}),
+		),
 	}))
 }
 

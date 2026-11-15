@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
+	"github.com/hashicorp/terraform-plugin-testing/terraform"
 
 	"github.com/JerryBalmer1/terraform-provider-ansible/internal/exec/container"
 )
@@ -124,6 +125,225 @@ data "ansible_run" "r" {
 }
 `,
 		ExpectError: regexp.MustCompile(`Invalid jq query`),
+	}))
+}
+
+// runTreeFixture returns the absolute path of a run tree fixture; the data
+// source only reads, so tests read it in place.
+func runTreeFixture(t *testing.T, elem ...string) string {
+	t.Helper()
+	p, err := filepath.Abs(filepath.Join(elem...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// checkRunDir checks that the dir output names the same path as want.
+func checkRunDir(name, want string) resource.TestCheckFunc {
+	return resource.TestCheckResourceAttrWith(name, "dir", func(got string) error {
+		if filepath.Clean(got) != filepath.Clean(want) {
+			return fmt.Errorf("dir = %s, want %s", got, want)
+		}
+		return nil
+	})
+}
+
+// logRunOutputs logs the main outputs of each named data source, paths
+// relative to base.
+func logRunOutputs(t *testing.T, base string, names ...string) resource.TestCheckFunc {
+	return func(s *terraform.State) error {
+		for _, n := range names {
+			r, ok := s.RootModule().Resources[n]
+			if !ok {
+				return fmt.Errorf("%s not in state", n)
+			}
+			a := r.Primary.Attributes
+			rel := func(p string) string {
+				if p == "" {
+					return "null"
+				}
+				if r, err := filepath.Rel(base, p); err == nil {
+					return filepath.ToSlash(r)
+				}
+				return p
+			}
+			t.Logf("%s: found=%s dir=%s status=%q rc=%q playbook=%q lineage_source=%q event_stream=%s",
+				n, a["found"], rel(a["dir"]), a["status"], a["rc"], a["playbook"], a["lineage_source"], rel(a["event_stream"]))
+		}
+		return nil
+	}
+}
+
+// TestRunDataSourceRunTree reads runs of the lineage package's flat tree
+// fixture (spawned/root lists children a and lost; a sits flat at spawned/a,
+// lost has no artifacts) by run_id with root_run_id.
+func TestRunDataSourceRunTree(t *testing.T) {
+	fx := runTreeFixture(t, "..", "lineage", "testdata", "tree", "spawned")
+	cfg := fmt.Sprintf(`
+data "ansible_run" "root" {
+  run_id        = "root"
+  root_run_id   = "root"
+  artifacts_dir = %[1]q
+}
+data "ansible_run" "root_plain" {
+  run_id        = "root"
+  artifacts_dir = %[1]q
+}
+data "ansible_run" "a" {
+  run_id        = "a"
+  root_run_id   = "root"
+  artifacts_dir = %[1]q
+  query         = "length"
+}
+data "ansible_run" "lost" {
+  run_id        = "lost"
+  root_run_id   = "root"
+  artifacts_dir = %[1]q
+}
+data "ansible_run" "stranger" {
+  run_id        = "stranger"
+  root_run_id   = "root"
+  artifacts_dir = %[1]q
+}
+`, hclPath(fx))
+	same := func(attr string) resource.TestCheckFunc {
+		return resource.TestCheckResourceAttrPair("data.ansible_run.root", attr, "data.ansible_run.root_plain", attr)
+	}
+	resource.UnitTest(t, runTestCase(resource.TestStep{
+		Config: cfg,
+		Check: resource.ComposeAggregateTestCheckFunc(
+			resource.TestCheckResourceAttr("data.ansible_run.root", "found", "true"),
+			resource.TestCheckResourceAttr("data.ansible_run.root", "status", "successful"),
+			resource.TestCheckResourceAttr("data.ansible_run.root", "playbook", "site.yml"),
+			resource.TestCheckResourceAttr("data.ansible_run.root", "failed_hosts.0", "h2"),
+			checkRunDir("data.ansible_run.root", filepath.Join(fx, "root")),
+			same("found"), same("dir"), same("status"), same("rc"), same("playbook"), same("lineage"),
+			same("stats.h1.ok"), same("lineage_source"),
+
+			resource.TestCheckResourceAttr("data.ansible_run.a", "found", "true"),
+			resource.TestCheckResourceAttr("data.ansible_run.a", "status", "running"),
+			resource.TestCheckResourceAttr("data.ansible_run.a", "playbook", "child.yml"),
+			resource.TestCheckResourceAttr("data.ansible_run.a", "lineage_source", "plugin"),
+			resource.TestCheckResourceAttr("data.ansible_run.a", "query_result", "[0]"),
+			resource.TestMatchResourceAttr("data.ansible_run.a", "lineage", regexp.MustCompile(`"run_id":"a"`)),
+			checkRunDir("data.ansible_run.a", filepath.Join(fx, "a")),
+
+			resource.TestCheckResourceAttr("data.ansible_run.lost", "found", "false"),
+			resource.TestCheckNoResourceAttr("data.ansible_run.lost", "status"),
+			checkRunDir("data.ansible_run.lost", filepath.Join(fx, "root", "lost")),
+
+			resource.TestCheckResourceAttr("data.ansible_run.stranger", "found", "false"),
+			resource.TestCheckNoResourceAttr("data.ansible_run.stranger", "status"),
+			checkRunDir("data.ansible_run.stranger", filepath.Join(fx, "root", "stranger")),
+
+			logRunOutputs(t, fx, "data.ansible_run.root", "data.ansible_run.a", "data.ansible_run.lost", "data.ansible_run.stranger"),
+		),
+	}))
+}
+
+// TestRunDataSourceRunTreeNested reads a three-level tree in the layout the
+// spawn executor writes: every descendant directly under
+// <artifacts_dir>/<root_run_id>/, whatever its depth.
+func TestRunDataSourceRunTreeNested(t *testing.T) {
+	fx := runTreeFixture(t, "testdata", "run", "spawned")
+	cfg := fmt.Sprintf(`
+data "ansible_run" "root" {
+  run_id        = "root"
+  root_run_id   = "root"
+  artifacts_dir = %[1]q
+}
+data "ansible_run" "child" {
+  run_id        = "child"
+  root_run_id   = "root"
+  artifacts_dir = %[1]q
+}
+data "ansible_run" "grandchild" {
+  run_id        = "grandchild"
+  root_run_id   = "root"
+  artifacts_dir = %[1]q
+}
+data "ansible_run" "no_root" {
+  run_id        = "child"
+  root_run_id   = "absent"
+  artifacts_dir = %[1]q
+}
+data "ansible_run" "no_root_self" {
+  run_id        = "absent"
+  root_run_id   = "absent"
+  artifacts_dir = %[1]q
+}
+`, hclPath(fx))
+	resource.UnitTest(t, runTestCase(resource.TestStep{
+		Config: cfg,
+		Check: resource.ComposeAggregateTestCheckFunc(
+			resource.TestCheckResourceAttr("data.ansible_run.root", "found", "true"),
+			resource.TestCheckResourceAttr("data.ansible_run.root", "status", "successful"),
+			resource.TestCheckResourceAttr("data.ansible_run.root", "rc", "0"),
+			resource.TestCheckResourceAttr("data.ansible_run.root", "playbook", "site.yml"),
+			checkRunDir("data.ansible_run.root", filepath.Join(fx, "root")),
+
+			resource.TestCheckResourceAttr("data.ansible_run.child", "found", "true"),
+			resource.TestCheckResourceAttr("data.ansible_run.child", "status", "successful"),
+			resource.TestCheckResourceAttr("data.ansible_run.child", "playbook", "child.yml"),
+			resource.TestCheckResourceAttr("data.ansible_run.child", "stats.h1.ok", "2"),
+			checkRunDir("data.ansible_run.child", filepath.Join(fx, "root", "child")),
+
+			resource.TestCheckResourceAttr("data.ansible_run.grandchild", "found", "true"),
+			resource.TestCheckResourceAttr("data.ansible_run.grandchild", "status", "failed"),
+			resource.TestCheckResourceAttr("data.ansible_run.grandchild", "rc", "2"),
+			resource.TestCheckResourceAttr("data.ansible_run.grandchild", "playbook", "grandchild.yml"),
+			resource.TestCheckResourceAttr("data.ansible_run.grandchild", "failed_hosts.0", "h1"),
+			resource.TestMatchResourceAttr("data.ansible_run.grandchild", "lineage", regexp.MustCompile(`"msg":"canary failed"`)),
+			checkRunDir("data.ansible_run.grandchild", filepath.Join(fx, "root", "grandchild")),
+
+			resource.TestCheckResourceAttr("data.ansible_run.no_root", "found", "false"),
+			checkRunDir("data.ansible_run.no_root", filepath.Join(fx, "absent", "child")),
+			resource.TestCheckResourceAttr("data.ansible_run.no_root_self", "found", "false"),
+			checkRunDir("data.ansible_run.no_root_self", filepath.Join(fx, "absent")),
+
+			logRunOutputs(t, fx, "data.ansible_run.root", "data.ansible_run.child", "data.ansible_run.grandchild"),
+		),
+	}))
+}
+
+func TestRunDataSourceRunTreeErrors(t *testing.T) {
+	// A run listed under itself is a cycle: the tree cannot be read.
+	cyc := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(cyc, "root"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cyc, "root", "lineage.json"),
+		[]byte(`{"run_id": "root", "status": "successful", "children": ["root"]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	resource.UnitTest(t, runTestCase(resource.TestStep{
+		Config: fmt.Sprintf(`
+data "ansible_run" "r" {
+  run_id        = "root"
+  root_run_id   = "root"
+  artifacts_dir = %q
+}
+`, hclPath(cyc)),
+		ExpectError: regexp.MustCompile(`Cannot read the run tree`),
+	}))
+	resource.UnitTest(t, runTestCase(resource.TestStep{
+		Config: `
+data "ansible_run" "r" {
+  artifacts_dir = "x"
+  root_run_id   = "root"
+}
+`,
+		ExpectError: regexp.MustCompile(`root_run_id requires run_id`),
+	}))
+	resource.UnitTest(t, runTestCase(resource.TestStep{
+		Config: `
+data "ansible_run" "r" {
+  run_id      = "a"
+  root_run_id = "../root"
+}
+`,
+		ExpectError: regexp.MustCompile(`Invalid root_run_id`),
 	}))
 }
 

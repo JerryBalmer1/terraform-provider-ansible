@@ -920,6 +920,9 @@ func (a *playbookRunAction) cancelOnAbort(ctx context.Context, target exec.Targe
 
 func (a *playbookRunAction) report(ctx context.Context, p *runPlan, res stream.Result, decErr error, code int, runErr error, sink *playbookRunSink, resp *action.InvokeResponse) string {
 	where := fmt.Sprintf("Artifacts: %s. Read the result with data \"ansible_run\" (run_id = %q).", p.dir, p.runID)
+	if p.lineage.ParentRunID != "" {
+		where = fmt.Sprintf("Artifacts: %s. Read the result with data \"ansible_run\" (run_id = %q, root_run_id = %q).", p.dir, p.runID, p.lineage.RootRunID)
+	}
 	var exitErr *exec.ExitError
 	stderr := ""
 	if errors.As(runErr, &exitErr) && exitErr.Stderr != "" {

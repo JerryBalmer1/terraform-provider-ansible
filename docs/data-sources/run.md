@@ -3,14 +3,14 @@
 page_title: "ansible_run Data Source - ansible"
 subcategory: ""
 description: |-
-  Reads back a past ansible_playbook_run from its artifacts on this controller: status, rc, per-host stats and host lists from the run lineage record (lineage.json, written by the provider's runner plugin). Without a lineage record it rebuilds the same fields from runner's status and rc files and job_events.
+  Reads back a past ansible_playbook_run from its artifacts on this controller: status, rc, per-host stats and host lists from the run lineage record (lineage.json, written by the provider's runner plugin). Without a lineage record it rebuilds the same fields from runner's status and rc files and job_events. With root_run_id it reads any run of a run tree, including the child runs a playbook spawned.
   Data sources read during plan, before actions run, so this shows the run from the previous apply. A run that does not exist yet is not an error: found is false and the other outputs are null.
   Outputs derived from event content (lineage, artifact_data, query_result) are sensitive, because tasks can put secrets in messages and set_stats. Wrap them in nonsensitive() when you know they are safe.
 ---
 
 # ansible_run (Data Source)
 
-Reads back a past `ansible_playbook_run` from its artifacts on this controller: status, rc, per-host stats and host lists from the run lineage record (`lineage.json`, written by the provider's runner plugin). Without a lineage record it rebuilds the same fields from runner's `status` and `rc` files and `job_events`.
+Reads back a past `ansible_playbook_run` from its artifacts on this controller: status, rc, per-host stats and host lists from the run lineage record (`lineage.json`, written by the provider's runner plugin). Without a lineage record it rebuilds the same fields from runner's `status` and `rc` files and `job_events`. With `root_run_id` it reads any run of a run tree, including the child runs a playbook spawned.
 
 Data sources read during plan, before actions run, so this shows the run from the **previous** apply. A run that does not exist yet is not an error: `found` is false and the other outputs are null.
 
@@ -46,7 +46,8 @@ output "site_changed_hosts" {
 
 - `artifacts_dir` (String) With `run_id`: the action's `artifacts_dir` (default `.terraform/ansible/runs`). Without `run_id`: the run's own directory (`artifacts/<ident>`, holding `status`, `rc`, `job_events`).
 - `query` (String) A jq program (gojq) run over the array of the run's job events, sorted by counter. `query_result` is a JSON array of every value the program emits. Example: `[.[] | select(.event == "runner_on_ok") | .event_data.host] | unique`.
-- `run_id` (String) The action's `run_id`. The run is read from `<artifacts_dir>/<run_id>`. Set `run_id`, `artifacts_dir`, or both.
+- `root_run_id` (String) The `run_id` of the run tree's root run (the action's `run_id`). With it, `run_id` names any run in that tree (the root itself, a child, a grandchild): the tree is walked from `<artifacts_dir>/<root_run_id>` along each run's lineage `children`, and a spawned run is read from `<artifacts_dir>/<root_run_id>/<run_id>` (where the action writes it), falling back to `<artifacts_dir>/<run_id>`. A run that is not in the tree, or is listed but left no artifacts, is `found = false`. Requires `run_id`. Without it, `run_id` is read from `<artifacts_dir>/<run_id>`.
+- `run_id` (String) The action's `run_id`. The run is read from `<artifacts_dir>/<run_id>`. Set `run_id`, `artifacts_dir`, or both. With `root_run_id`, any run of that run tree: the root, or a child or grandchild run the root's playbook spawned.
 
 ### Read-Only
 
