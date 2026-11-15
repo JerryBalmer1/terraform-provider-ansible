@@ -80,7 +80,7 @@ Spawned child runs.
 - `lineage.Tree` looks for a descendant under `<root_run_id>/<run_id>` first, then at `<run_id>`.
 - `data "ansible_run"` has an optional `root_run_id`, so any node in a run tree is readable: it reads `<artifacts_dir>/<root_run_id>/<run_id>` with the same nested-then-flat lookup as `lineage.Tree`.
 - Event envelope `schema_version` is 1.1.0: the spawn payload gained an optional `message`, and `budget` minimum 0, a public schema change. `Envelope.Validate` accepts 1.0.0 and 1.1.0. The plan schema stays 1.0.0.
-- Tooling: `Invoke-Build Harness` and `make harness` run the collection's unit tests and smoke playbook in the test EE. `Invoke-Build Test -Run <pattern>` picks the `go test -run` pattern (default: all tests).
+- Tooling: `Invoke-Build Harness` and `make harness` run the collection's unit tests and smoke playbook in the test EE. `Invoke-Build Test -Run <pattern>` and `make test RUN=<pattern>` pick the `go test -run` pattern (default: all tests; root module only, not sdk).
 
 Breaking:
 

@@ -3,8 +3,9 @@ default: build
 GO ?= go
 # Pinned via go run so whatever golangci-lint is on PATH cannot disagree with CI.
 GOLANGCI_LINT ?= $(GO) run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0
-# testacc: the go test -run pattern; narrow it to run one test (make testacc RUN=TestAccFoo).
-RUN ?= TestAcc
+# test, testacc: the go test -run pattern (make test RUN=TestFoo, make testacc RUN=TestAccFoo).
+# Empty by default: test runs every test, testacc falls back to TestAcc.
+RUN ?=
 # eeimage, harness: the tag for the test EE image.
 EE_IMAGE_TAG ?= tfansible-test-ee:dev
 
@@ -20,13 +21,14 @@ build:
 install:
 	$(GO) install .
 
-# Unit tests. Provider tests drive the terraform CLI on PATH (>= 1.16.0).
+# Unit tests. Provider tests drive the terraform CLI on PATH (>= 1.16.0). RUN applies to the root
+# module only, not to sdk (as with Invoke-Build Test -Run).
 test: sdk
-	$(GO) test ./... -count=1 -timeout 10m
+	$(GO) test ./... $(if $(RUN),-run '$(RUN)') -count=1 -timeout 10m
 
 # Acceptance tests (TF_ACC=1): need a container engine (Docker) and an EE image.
 testacc:
-	TF_ACC=1 $(GO) test ./internal/provider/ -run '$(RUN)' -count=1 -v -timeout 60m
+	TF_ACC=1 $(GO) test ./internal/provider/ -run '$(or $(RUN),TestAcc)' -count=1 -v -timeout 60m
 
 # The public sdk/ module (its own go.mod, joined through go.work): go vet, golangci-lint with the
 # root .golangci.yml, unit tests, then TestSchemaDrift on its own so schema/ drift is visible.
