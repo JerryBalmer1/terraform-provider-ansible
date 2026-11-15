@@ -69,3 +69,22 @@ Harness and live spawns.
 - `tfansible.harness.spawn` (action plugin plus its doc module): reads the run's lineage from the `tfansible_*` extra variables and refuses a spawn past `max_depth` (0 means no limit), with a budget below 1 or above the parent's, or with an unsafe `child_run_id` or one equal to the run's own. On success it returns the `tfansible_spawn` record the lineage plugin reads. Starting the child run is not defined anywhere yet, so after the checks pass the task fails as not implemented and returns no record. `cancel_tree` and `lineage_info` are not implemented. Unit tests, a smoke playbook and a sanity ignore file ship under `tests/`.
 - The test EE (`internal/lineage/plugin/testee/Containerfile`) installs the `tfansible.harness` collection into `/usr/share/ansible/collections`.
 - `events.jsonl` carries a live spawn envelope (kind `spawn`, under the spawning task, payload `event.SpawnPayload`) for each `tfansible_spawn` in a `runner_on_ok` result, once per child run. Its node id is `lineage.SpawnNodeID`, the same one `RunTree.Node` gives the spawn after the fact. A spawn that would not validate (budget 0, depth past `max_depth`, its own run id) is left out of the stream.
+
+Spawned child runs.
+
+- `tfansible.harness.spawn` (`child_run_id` and `playbook` required; `limit` and `extra_vars` optional, no `tfansible_` keys in `extra_vars`) checks the lineage rules and returns a request in `tfansible_spawn` instead of starting anything: the EE has no Docker socket. A rejection fails the task with `rejected: <reason>` and still returns a record with status `failed`. Contract: `collections/ansible_collections/tfansible/harness/README.md`, "Contract: the `tfansible_spawn` result".
+- Spawn executor: after the root run finishes, the provider starts accepted requests breadth-first, one at a time, on the same target, under `<artifacts_dir>/<root_run_id>/<child_run_id>/`. A child inherits its parent's plan: the request's playbook replaces the playbook, a non-empty limit replaces the limit, `extra_vars` are merged shallowly, and the lineage variables are set last. No child starts unless its parent succeeded. A failed child is an error diagnostic naming its `run_id` and `root_run_id`; an executor rejection is a warning.
+- `ansible_playbook_run` has new `max_depth` and `budget` arguments (null means 3 and 10) and passes the run lineage to every run as `tfansible_*` extra variables.
+- The budget is a running total per root run tree, shared by all descendants: each started child uses one unit. The executor re-checks depth, budget and duplicate child ids within a tree.
+- Rejected spawns appear in both trees. The lineage plugin records them (`status`, `message`); the live event stream emits a failed spawn envelope; `lineage.RunTree.Node` shows a failed spawn node. A rejection by the executor after the fact amends the parent's `lineage.json` and appends a failed envelope with the same `node_id` to its `events.jsonl`. `sdk`: `SpawnPayload.Message`; failed spawns validate.
+- `lineage.Tree` looks for a descendant under `<root_run_id>/<run_id>` first, then at `<run_id>`.
+- `data "ansible_run"` has an optional `root_run_id`, so any node in a run tree is readable: it reads `<artifacts_dir>/<root_run_id>/<run_id>` with the same nested-then-flat lookup as `lineage.Tree`.
+- Event envelope `schema_version` is 1.1.0: the spawn payload gained an optional `message`, and `budget` minimum 0, a public schema change. `Envelope.Validate` accepts 1.0.0 and 1.1.0. The plan schema stays 1.0.0.
+- Tooling: `Invoke-Build Harness` and `make harness` run the collection's unit tests and smoke playbook in the test EE. `Invoke-Build Test -Run <pattern>` picks the `go test -run` pattern (default: all tests).
+
+Breaking:
+
+- `tfansible.harness.spawn` no longer accepts `budget`; passing it fails with "Invalid options". The collection is unreleased.
+- `extra_vars` or `secret_extra_vars` keys starting with `tfansible_` are rejected at validation.
+- A run whose playbook calls `spawn` now starts child runs after it finishes; before, the spawn failed as not implemented.
+- `Envelope.Validate` rejects a `schema_version` other than 1.0.0 and 1.1.0; before, any 1.x was accepted.

@@ -1,8 +1,8 @@
 # Invoke-Build tasks for Windows, where make is not installed: the same commands as the
 # GNUmakefile targets build, lint, test, docs and testacc. Adapted from terraform-provider-gns3.
-# Tasks: Build, Lint, Test (default: all three), Sdk (vet, lint, tests and schema drift for the
-# sdk/ module; Lint and Test depend on it), Docs, Install, Validate, TestAcc (-Run, -E2EImage),
-# EEImage (-EEImageTag), Harness (-EEImageTag).
+# Tasks: Build, Lint, Test (-Run) (default: all three), Sdk (vet, lint, tests and schema drift
+# for the sdk/ module; Lint and Test depend on it), Docs, Install, Validate, TestAcc (-Run,
+# -E2EImage), EEImage (-EEImageTag), Harness (-EEImageTag).
 # InvokeBuild must already be installed (Install-Module InvokeBuild -Scope CurrentUser); this
 # script never installs anything when it is loaded.
 [CmdletBinding()]
@@ -16,9 +16,10 @@ param(
     [string]
     $E2EImage = '',
 
-    # TestAcc: the go test -run pattern; narrow it to run one test.
+    # Test and TestAcc: the go test -run pattern; narrow it to run one test. Empty means every
+    # test for Test and TestAcc for TestAcc.
     [string]
-    $Run = 'TestAcc',
+    $Run = '',
 
     # EEImage: the tag for the test EE image built from internal/lineage/plugin/testee/Containerfile.
     [string]
@@ -112,9 +113,11 @@ task Sdk {
     Write-Host 'sdk: go vet, golangci-lint, tests and schema drift are clean.' -ForegroundColor Green
 }
 
-# Unit tests. terraform-plugin-testing gets the binary Resolve-Terraform finds.
+# Unit tests. terraform-plugin-testing gets the binary Resolve-Terraform finds. -Run is the
+# go test -run pattern (default: all tests); it applies to the root module only, not to Sdk.
 task Test Sdk, {
-    Use-Terraform { Invoke-Native go test, ./..., -count=1, -timeout, 10m }
+    $runArgs = if ($Run) { @('-run', $Run) } else { @() }
+    Use-Terraform { Invoke-Native go (@('test', './...') + $runArgs + @('-count=1', '-timeout', '10m')) }
 }
 
 task Lint Sdk, {
@@ -221,7 +224,8 @@ task TestAcc {
         $env:TF_ACC = '1'
         if ($E2EImage) { $env:ANSIBLE_E2E_IMAGE = $E2EImage }
         try {
-            Invoke-Native go test, ./internal/provider/, -run, $Run, -count=1, -v, -timeout, 60m
+            $pattern = if ($Run) { $Run } else { 'TestAcc' }
+            Invoke-Native go test, ./internal/provider/, -run, $pattern, -count=1, -v, -timeout, 60m
         }
         finally {
             Remove-Item Env:TF_ACC -ErrorAction SilentlyContinue

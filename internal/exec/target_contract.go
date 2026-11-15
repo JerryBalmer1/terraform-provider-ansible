@@ -76,10 +76,14 @@ const (
 )
 
 // Lineage places a run in its run tree. A root run has ParentRunID == "" and
-// RootRunID == RunID, Depth 0. Rules enforced in the EE by
-// tfansible.harness.spawn, never by Terraform: a child gets Depth+1 and is
-// refused when Depth+1 > MaxDepth; its budget is carved out of the parent's
-// and a spawn with Budget == 0 is refused.
+// RootRunID == RunID, Depth 0. The spawn rules are enforced twice: by the
+// tfansible.harness.spawn module in the EE when the spawn task runs, and by
+// the provider's spawn executor (internal/provider/spawn_exec.go) again
+// before it starts the child. A child gets Depth+1 and is refused when
+// MaxDepth > 0 and Depth+1 > MaxDepth (0 means no limit). Budget is a running
+// total per root run tree, not per parent: each started child uses one unit
+// of the root's budget, shared by all descendants, and a spawn is refused when
+// none is left. A child's Budget is what the tree has left after its own start.
 type Lineage struct {
 	RunID       string
 	ParentRunID string
