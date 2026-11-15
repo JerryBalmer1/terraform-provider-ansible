@@ -147,9 +147,9 @@ func TestPluginSpawnsAndLineage(t *testing.T) {
 		t.Fatalf("children %v", r.Children)
 	}
 	want := []SpawnRecord{
-		{ChildRunID: "c1", Playbook: "c1.yml", Depth: 1, MaxDepth: 3, Budget: 1, Task: "spawn one", TaskUUID: "uuid-spawn one",
+		{ChildRunID: "c1", Playbook: "c1.yml", Depth: 1, MaxDepth: 3, Budget: 1, Status: SpawnStatusOK, Task: "spawn one", TaskUUID: "uuid-spawn one",
 			TaskAction: "tfansible.harness.spawn", PlayUUID: "play-1", Host: "h1"},
-		{ChildRunID: "c2", Playbook: "c2.yml", Depth: 1, MaxDepth: 3, Budget: 1, Task: "spawn loop", TaskUUID: "uuid-spawn loop",
+		{ChildRunID: "c2", Playbook: "c2.yml", Depth: 1, MaxDepth: 3, Budget: 1, Status: SpawnStatusOK, Task: "spawn loop", TaskUUID: "uuid-spawn loop",
 			TaskAction: "tfansible.harness.spawn", PlayUUID: "play-1", Host: "h1"},
 	}
 	if !slices.Equal(x.Spawns, want) {
@@ -178,8 +178,97 @@ func TestPluginSpawnsAndLineage(t *testing.T) {
 			}
 		}
 	})
-	if strings.Join(keys, ",") != "budget,child_run_id,depth,host,max_depth,play_uuid,playbook,task,task_action,task_uuid" {
+	if strings.Join(keys, ",") != "budget,child_run_id,depth,host,max_depth,play_uuid,playbook,status,task,task_action,task_uuid" {
 		t.Fatalf("spawn keys %v", keys)
+	}
+}
+
+func failedEvent(ident, task string, ignore bool, res any) map[string]any {
+	ev := okEvent(ident, task, res)
+	ev["event"] = "runner_on_failed"
+	ev["event_data"].(map[string]any)["ignore_errors"] = ignore
+	return ev
+}
+
+// Rejected spawns (failed tasks, with or without ignore_errors) are recorded
+// with status failed and their message, but only accepted children go into
+// children. A looped task whose final event is runner_on_failed still yields
+// its accepted items.
+func TestPluginRejectedSpawns(t *testing.T) {
+	py := findPython(t)
+	pkg := pluginCopy(t)
+	art := filepath.Join(t.TempDir(), "artifacts", "ident-1")
+	req := func(id string) map[string]any {
+		return map[string]any{"child_run_id": id, "parent_run_id": "root-1", "root_run_id": "root-1", "playbook": id + ".yml",
+			"limit": "", "extra_vars": map[string]any{"k": "v"}, "depth": 1, "max_depth": 1, "budget": 2}
+	}
+	accepted := func(id string) map[string]any {
+		return map[string]any{"changed": true, "tfansible_spawn": map[string]any{"child_run_id": id, "playbook": id + ".yml",
+			"depth": 1, "max_depth": 1, "budget": 2, "status": "ok", "request": req(id)}}
+	}
+	rejected := func(id string, depth, budget int, msg string) map[string]any {
+		return map[string]any{"failed": true, "msg": msg, "tfansible_spawn": map[string]any{"child_run_id": id, "playbook": id + ".yml",
+			"depth": depth, "max_depth": 1, "budget": budget, "status": "failed", "message": msg}}
+	}
+	self := "rejected: child_run_id 'root-1' equals this run's tfansible_run_id"
+	deep := "rejected: child depth 2 exceeds tfansible_max_depth 1"
+	broke := "rejected: budget exhausted (tfansible_budget 0)"
+	calls := [][2]any{
+		{"event", okEvent("ident-1", "spawn a", accepted("a"))},
+		{"event", failedEvent("ident-1", "spawn self", true, rejected("root-1", 1, 2, self))},
+		{"event", failedEvent("ident-1", "spawn loop", false, map[string]any{"failed": true, "results": []any{
+			accepted("b"), rejected("deep", 2, 2, deep), rejected("a", 1, 2, "rejected: duplicate"),
+		}})},
+		{"event", failedEvent("ident-1", "spawn broke", false, rejected("broke", 1, 0, broke))},
+		{"event", failedEvent("ident-1", "plain failure", false, map[string]any{"msg": "boom"})},
+		{"status", map[string]any{"status": "failed", "runner_ident": "ident-1"}},
+	}
+	runPlugin(t, py, pkg, map[string]any{"ident": "ident-1", "artifact_dir": art,
+		"extra_vars": map[string]any{iexec.ExtraVarRunID: "root-1", iexec.ExtraVarMaxDepth: 1, iexec.ExtraVarBudget: 2}}, calls)
+
+	r, x, err := ReadExtra(art)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(r.Children, []string{"a", "b"}) {
+		t.Fatalf("children %v", r.Children)
+	}
+	type got struct {
+		id, task, status, msg string
+		budget                int
+		hasReq                bool
+	}
+	var have []got
+	for _, sp := range x.Spawns {
+		have = append(have, got{sp.ChildRunID, sp.Task, sp.Status, sp.Message, sp.Budget, sp.Request != nil})
+		if sp.Rejected() != (sp.Status == SpawnStatusFailed) {
+			t.Errorf("%s: Rejected() = %v", sp.ChildRunID, sp.Rejected())
+		}
+	}
+	want := []got{
+		{"a", "spawn a", SpawnStatusOK, "", 2, true},
+		{"root-1", "spawn self", SpawnStatusFailed, self, 2, false},
+		{"b", "spawn loop", SpawnStatusOK, "", 2, true},
+		{"deep", "spawn loop", SpawnStatusFailed, deep, 2, false},
+		{"broke", "spawn broke", SpawnStatusFailed, broke, 0, false},
+	}
+	if !slices.Equal(have, want) {
+		t.Fatalf("spawns\n got %+v\nwant %+v", have, want)
+	}
+	if rq := x.Spawns[0].Request; rq.ParentRunID != "root-1" || rq.RootRunID != "root-1" || rq.Playbook != "a.yml" ||
+		rq.ExtraVars["k"] != "v" || rq.Depth != 1 || rq.MaxDepth != 1 || rq.Budget != 2 {
+		t.Fatalf("request %+v", rq)
+	}
+	// failed_tasks as before: one per failed task without ignore_errors.
+	var tasks []string
+	for _, ft := range x.FailedTasks {
+		tasks = append(tasks, ft.Task)
+	}
+	if !slices.Equal(tasks, []string{"spawn loop", "spawn broke", "plain failure"}) {
+		t.Fatalf("failed tasks %v", tasks)
+	}
+	if x.FailedTasks[1].Msg != broke {
+		t.Fatalf("failed task msg %q", x.FailedTasks[1].Msg)
 	}
 }
 

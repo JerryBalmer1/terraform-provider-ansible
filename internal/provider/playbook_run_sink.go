@@ -77,11 +77,14 @@ func (s *playbookRunSink) emit(msg string) {
 }
 
 // startEnvelopes opens dir/events.jsonl and maps every following event onto
-// sdk envelopes. labels are the run's tfansible.* lineage labels.
-func (s *playbookRunSink) startEnvelopes(dir string, labels map[string]string, playbook string, target event.TargetKind) error {
-	lin, err := exec.LineageFromLabels(labels)
-	if err != nil {
-		return err
+// sdk envelopes. lin places the run in its run tree; the run envelope's
+// payload carries its depth, max_depth and budget (lin.RunPayload).
+func (s *playbookRunSink) startEnvelopes(dir string, lin exec.Lineage, playbook string, target event.TargetKind) error {
+	if lin.RunID == "" {
+		return errors.New("the run has no lineage run id")
+	}
+	if lin.RootRunID == "" {
+		lin.RootRunID = lin.RunID
 	}
 	f, err := os.OpenFile(filepath.Join(dir, runEventStreamFile), os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {

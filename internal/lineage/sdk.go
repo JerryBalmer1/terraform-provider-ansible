@@ -9,28 +9,65 @@ import (
 	"github.com/JerryBalmer1/terraform-provider-ansible/sdk/event"
 )
 
-// SpawnResultKey is the key a spawn module's task result carries: the
-// future tfansible.harness.spawn module returns
-// {"tfansible_spawn": {"child_run_id", "playbook", "depth", "max_depth", "budget"}}.
+// SpawnResultKey is the key a tfansible.harness.spawn task result carries.
+// The record's shape is the contract in
+// collections/ansible_collections/tfansible/harness/README.md ("Contract: the
+// tfansible_spawn result"): {"child_run_id", "playbook", "depth",
+// "max_depth", "budget", "status", "message", "request"}.
 const SpawnResultKey = "tfansible_spawn"
 
-// SpawnRecord is one entry of lineage.json "spawns": a child run started from
-// this run, as returned by the spawn module (ChildRunID .. Budget) plus the
-// task that spawned it (Task .. Host, from the runner_on_ok event).
+// Spawn record statuses (SpawnRecord.Status). An empty status, as written
+// before rejected spawns were recorded, reads as SpawnStatusOK.
+const (
+	SpawnStatusOK     = "ok"
+	SpawnStatusFailed = "failed"
+)
+
+// SpawnRejectedPrefix starts every SpawnRecord.Message of a rejected spawn.
+const SpawnRejectedPrefix = "rejected: "
+
+// SpawnRequest is what the provider needs to start an accepted spawn's child
+// run (the record's "request" object). Limit "" keeps the spawning run's
+// limit; ExtraVars is merged over the spawning run's extra vars.
+type SpawnRequest struct {
+	ChildRunID  string         `json:"child_run_id"`
+	ParentRunID string         `json:"parent_run_id"`
+	RootRunID   string         `json:"root_run_id"`
+	Playbook    string         `json:"playbook"`
+	Limit       string         `json:"limit"`
+	ExtraVars   map[string]any `json:"extra_vars"`
+	Depth       int            `json:"depth"`
+	MaxDepth    int            `json:"max_depth"`
+	Budget      int            `json:"budget"`
+}
+
+// SpawnRecord is one entry of lineage.json "spawns": a spawn this run asked
+// for, accepted or rejected, as returned by the spawn module (ChildRunID ..
+// Request) plus the task that spawned it (Task .. Host, from the job event).
 type SpawnRecord struct {
 	ChildRunID string `json:"child_run_id"`
 	Playbook   string `json:"playbook"`
 	// Depth is the child's depth (the spawning run's depth + 1).
 	Depth    int `json:"depth"`
 	MaxDepth int `json:"max_depth"`
-	// Budget is what the child was given, carved out of the parent's.
-	Budget     int    `json:"budget"`
-	Task       string `json:"task"`
-	TaskUUID   string `json:"task_uuid"`
-	TaskAction string `json:"task_action"`
-	PlayUUID   string `json:"play_uuid"`
-	Host       string `json:"host"`
+	// Budget is the tfansible_budget the spawn was checked against.
+	Budget int `json:"budget"`
+	// Status is SpawnStatusOK (accepted) or SpawnStatusFailed (rejected).
+	Status string `json:"status,omitempty"`
+	// Message is "rejected: <reason>" for a rejected spawn, else empty.
+	Message string `json:"message,omitempty"`
+	// Request is set on an accepted spawn only.
+	Request    *SpawnRequest `json:"request,omitempty"`
+	Task       string        `json:"task"`
+	TaskUUID   string        `json:"task_uuid"`
+	TaskAction string        `json:"task_action"`
+	PlayUUID   string        `json:"play_uuid"`
+	Host       string        `json:"host"`
 }
+
+// Rejected reports whether the spawn was rejected (by the module or, after
+// the fact, by the provider's spawn executor).
+func (s SpawnRecord) Rejected() bool { return s.Status == SpawnStatusFailed }
 
 // Payload maps s onto the sdk spawn payload (the field names match 1:1).
 func (s SpawnRecord) Payload() event.SpawnPayload {
@@ -40,6 +77,7 @@ func (s SpawnRecord) Payload() event.SpawnPayload {
 		Depth:      s.Depth,
 		MaxDepth:   s.MaxDepth,
 		Budget:     s.Budget,
+		Message:    s.Message,
 	}
 }
 
@@ -135,10 +173,11 @@ func LineageOf(r Record, x Extra) exec.Lineage {
 	}
 }
 
-// spawnsFromResult returns the spawn records a runner_on_ok res carries: its
-// own tfansible_spawn, then one per looped item in res.results. Records
-// without a child_run_id are dropped. This mirrors the plugin's
-// _spawns_from_result so the artifact fallback finds the same spawns.
+// spawnsFromResult returns the spawn records a runner_on_ok or
+// runner_on_failed res carries: its own tfansible_spawn, then one per looped
+// item in res.results. Records without a child_run_id are dropped. This
+// mirrors the plugin's _spawns_from_result so the artifact fallback finds the
+// same spawns.
 func spawnsFromResult(res json.RawMessage) []SpawnRecord {
 	var top map[string]any
 	if len(res) == 0 || json.Unmarshal(res, &top) != nil {
@@ -171,13 +210,31 @@ func spawnFromMap(v any) (SpawnRecord, bool) {
 		return SpawnRecord{}, false
 	}
 	pb, _ := m["playbook"].(string)
-	return SpawnRecord{
+	status, _ := m["status"].(string)
+	if status == "" {
+		status = SpawnStatusOK
+	}
+	msg, _ := m["message"].(string)
+	sp := SpawnRecord{
 		ChildRunID: id,
 		Playbook:   pb,
 		Depth:      toInt(m["depth"]),
 		MaxDepth:   toInt(m["max_depth"]),
 		Budget:     toInt(m["budget"]),
-	}, true
+		Status:     status,
+		Message:    msg,
+	}
+	if rq, ok := m["request"].(map[string]any); ok {
+		// Round-trip through JSON so the request decodes exactly as it does
+		// from lineage.json.
+		if b, err := json.Marshal(rq); err == nil {
+			var req SpawnRequest
+			if json.Unmarshal(b, &req) == nil {
+				sp.Request = &req
+			}
+		}
+	}
+	return sp, true
 }
 
 // toInt accepts a JSON number or a decimal string (Ansible may template an
@@ -196,8 +253,8 @@ func toInt(v any) int {
 	return 0
 }
 
-// addSpawn appends sp to x.Spawns and its child to l.Children, once per child
-// run ID, keeping spawn order.
+// addSpawn appends sp to x.Spawns once per child run ID (the first record
+// wins), keeping spawn order, and an accepted spawn's child to l.Children.
 func addSpawn(l *Record, x *Extra, sp SpawnRecord) {
 	for _, have := range x.Spawns {
 		if have.ChildRunID == sp.ChildRunID {
@@ -205,6 +262,9 @@ func addSpawn(l *Record, x *Extra, sp SpawnRecord) {
 		}
 	}
 	x.Spawns = append(x.Spawns, sp)
+	if sp.Rejected() {
+		return
+	}
 	for _, c := range l.Children {
 		if c == sp.ChildRunID {
 			return

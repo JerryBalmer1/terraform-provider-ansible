@@ -324,12 +324,16 @@ func rebuild(dir string) (Record, Extra, error) {
 				}
 			}
 			x.ArtifactData = ed.ArtifactData
-		case "runner_on_ok":
-			for _, sp := range spawnsFromResult(ed.Res) {
-				sp.Task, sp.TaskUUID, sp.TaskAction, sp.PlayUUID, sp.Host = ed.Task, ed.TaskUUID, ed.TaskAction, ed.PlayUUID, ed.Host
-				addSpawn(&l, &x, sp)
+		case "runner_on_ok", "runner_on_failed", "runner_on_unreachable":
+			if ev.Event != "runner_on_unreachable" {
+				for _, sp := range spawnsFromResult(ed.Res) {
+					sp.Task, sp.TaskUUID, sp.TaskAction, sp.PlayUUID, sp.Host = ed.Task, ed.TaskUUID, ed.TaskAction, ed.PlayUUID, ed.Host
+					addSpawn(&l, &x, sp)
+				}
 			}
-		case "runner_on_failed", "runner_on_unreachable":
+			if ev.Event == "runner_on_ok" {
+				continue
+			}
 			if ed.IgnoreErrors || len(x.FailedTasks) >= 50 {
 				continue
 			}
@@ -423,5 +427,11 @@ func normalise(l *Record, x *Extra) {
 	}
 	if x.Spawns == nil {
 		x.Spawns = []SpawnRecord{}
+	}
+	// A record written before spawn statuses existed is an accepted spawn.
+	for i := range x.Spawns {
+		if x.Spawns[i].Status == "" {
+			x.Spawns[i].Status = SpawnStatusOK
+		}
 	}
 }

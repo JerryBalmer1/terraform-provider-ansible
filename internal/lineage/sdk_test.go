@@ -188,11 +188,17 @@ func TestRunEnvelopeFromTestdata(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// A rejected record makes a failed one, which may break the rules an
+	// accepted spawn must follow (that is why it was rejected).
 	for _, sp := range x.Spawns {
+		status := event.StatusOK
+		if sp.Rejected() {
+			status = event.StatusFailed
+		}
 		e := event.Envelope{
 			SchemaVersion: event.SchemaVersion, ID: "ev-spawn-" + sp.ChildRunID, Seq: 2,
 			NodeID: SpawnNodeID(r.RunID, sp.ChildRunID), ParentID: r.RunID,
-			Timestamp: time.Now(), Status: event.StatusOK,
+			Timestamp: time.Now(), Status: status,
 		}
 		LineageOf(r, x).Stamp(&e)
 		if err := e.SetPayload(sp.Payload()); err != nil {
@@ -209,21 +215,48 @@ func TestReadSpawns(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	play := "92ac0a5b-22cc-f06e-2338-000000000003"
+	rejected := func(id, pb string, depth, budget int, msg, uuid string) SpawnRecord {
+		return SpawnRecord{ChildRunID: id, Playbook: pb, Depth: depth, MaxDepth: 3, Budget: budget,
+			Status: SpawnStatusFailed, Message: msg, Task: "spawn " + id, TaskUUID: uuid,
+			TaskAction: "tfansible.harness.spawn", PlayUUID: play, Host: "h1"}
+	}
 	want := []SpawnRecord{
-		{ChildRunID: "a", Playbook: "child.yml", Depth: 1, MaxDepth: 3, Budget: 2, Task: "spawn child",
-			TaskUUID: "92ac0a5b-22cc-f06e-2338-000000000006", TaskAction: "tfansible.harness.spawn",
-			PlayUUID: "92ac0a5b-22cc-f06e-2338-000000000003", Host: "h1"},
-		{ChildRunID: "lost", Playbook: "lost.yml", Depth: 1, MaxDepth: 3, Budget: 1, Task: "spawn lost",
+		{ChildRunID: "a", Playbook: "child.yml", Depth: 1, MaxDepth: 3, Budget: 2, Status: SpawnStatusOK,
+			Request: &SpawnRequest{ChildRunID: "a", ParentRunID: "root", RootRunID: "root", Playbook: "child.yml", Limit: "web",
+				ExtraVars: map[string]any{"wave": float64(1)}, Depth: 1, MaxDepth: 3, Budget: 2},
+			Task: "spawn child", TaskUUID: "92ac0a5b-22cc-f06e-2338-000000000006", TaskAction: "tfansible.harness.spawn",
+			PlayUUID: play, Host: "h1"},
+		rejected("root", "again.yml", 1, 2, "rejected: child_run_id 'root' equals this run's tfansible_run_id",
+			"92ac0a5b-22cc-f06e-2338-000000000008"),
+		// An old-format record without status reads as accepted.
+		{ChildRunID: "lost", Playbook: "lost.yml", Depth: 1, MaxDepth: 3, Budget: 1, Status: SpawnStatusOK, Task: "spawn lost",
 			TaskUUID: "92ac0a5b-22cc-f06e-2338-000000000007", TaskAction: "tfansible.harness.spawn",
-			PlayUUID: "92ac0a5b-22cc-f06e-2338-000000000003", Host: "h1"},
+			PlayUUID: play, Host: "h1"},
+		rejected("deep", "deep.yml", 4, 2, "rejected: child depth 4 exceeds tfansible_max_depth 3",
+			"92ac0a5b-22cc-f06e-2338-000000000009"),
+		rejected("broke", "broke.yml", 1, 0, "rejected: budget exhausted (tfansible_budget 0)",
+			"92ac0a5b-22cc-f06e-2338-000000000010"),
 	}
 	if !reflect.DeepEqual(x.Spawns, want) {
 		t.Fatalf("spawns %+v", x.Spawns)
+	}
+	for i, sp := range x.Spawns {
+		if sp.Rejected() != (i == 1 || i >= 3) {
+			t.Errorf("%s: Rejected() = %v", sp.ChildRunID, sp.Rejected())
+		}
+		if sp.Rejected() && !strings.HasPrefix(sp.Message, SpawnRejectedPrefix) {
+			t.Errorf("%s: message %q", sp.ChildRunID, sp.Message)
+		}
 	}
 	if x.MaxDepth != 3 || r.Budget != 4 || r.RootRunID != "root" || !slices.Equal(r.Children, []string{"a", "lost"}) {
 		t.Fatalf("record %+v extra %+v", r, x)
 	}
 	if got := want[0].Payload(); got != (event.SpawnPayload{ChildRunID: "a", Playbook: "child.yml", Depth: 1, MaxDepth: 3, Budget: 2}) {
+		t.Fatalf("payload %+v", got)
+	}
+	if got := want[4].Payload(); got != (event.SpawnPayload{ChildRunID: "broke", Playbook: "broke.yml", Depth: 1, MaxDepth: 3,
+		Message: "rejected: budget exhausted (tfansible_budget 0)"}) {
 		t.Fatalf("payload %+v", got)
 	}
 
@@ -244,6 +277,10 @@ func TestFallbackSpawns(t *testing.T) {
 	spawn := func(id string, depth any) map[string]any {
 		return map[string]any{"child_run_id": id, "playbook": id + ".yml", "depth": depth, "max_depth": 2, "budget": 1}
 	}
+	rejected := func(id string, depth, budget int, msg string) map[string]any {
+		return map[string]any{"child_run_id": id, "playbook": id + ".yml", "depth": depth, "max_depth": 2, "budget": budget,
+			"status": "failed", "message": msg}
+	}
 	evs := []map[string]any{
 		{"event": "runner_on_ok", "event_data": map[string]any{"host": "h1", "task": "one", "task_uuid": "t1", "task_action": "tfansible.harness.spawn", "play_uuid": "p1",
 			"res": map[string]any{SpawnResultKey: spawn("c1", 1)}}},
@@ -252,6 +289,19 @@ func TestFallbackSpawns(t *testing.T) {
 		{"event": "runner_on_ok", "event_data": map[string]any{"host": "h2", "task": "bad",
 			"res": map[string]any{SpawnResultKey: map[string]any{"child_run_id": ""}}}},
 		{"event": "runner_on_ok", "event_data": map[string]any{"host": "h2", "task": "plain", "res": map[string]any{"changed": true}}},
+		// A looped spawn task whose final event is runner_on_failed: its
+		// accepted item still counts, its rejected item is recorded only.
+		{"event": "runner_on_failed", "event_data": map[string]any{"host": "h1", "task": "mixed", "task_uuid": "t3", "play_uuid": "p1",
+			"res": map[string]any{"failed": true, "results": []any{
+				map[string]any{SpawnResultKey: map[string]any{"child_run_id": "c3", "playbook": "c3.yml", "depth": 1, "max_depth": 2, "budget": 1,
+					"status": "ok", "request": map[string]any{"child_run_id": "c3", "playbook": "c3.yml", "limit": "", "extra_vars": map[string]any{}}}},
+				map[string]any{SpawnResultKey: rejected("c4", 3, 1, "rejected: child depth 3 exceeds tfansible_max_depth 2")},
+			}}}},
+		{"event": "runner_on_failed", "event_data": map[string]any{"host": "h1", "task": "broke", "ignore_errors": true,
+			"res": map[string]any{"failed": true, "msg": "rejected: budget exhausted (tfansible_budget 0)",
+				SpawnResultKey: rejected("c5", 1, 0, "rejected: budget exhausted (tfansible_budget 0)")}}},
+		{"event": "runner_on_unreachable", "event_data": map[string]any{"host": "h3", "task": "gone",
+			"res": map[string]any{SpawnResultKey: spawn("c6", 1)}}},
 	}
 	for i, ev := range evs {
 		ev["counter"] = i + 1
@@ -267,8 +317,25 @@ func TestFallbackSpawns(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(r.Children, []string{"c1", "c2"}) || len(x.Spawns) != 2 {
+	if !slices.Equal(r.Children, []string{"c1", "c2", "c3"}) || len(x.Spawns) != 5 {
 		t.Fatalf("children %v spawns %+v", r.Children, x.Spawns)
+	}
+	var got []string
+	for _, sp := range x.Spawns {
+		got = append(got, sp.ChildRunID+":"+sp.Status+":"+sp.Task)
+	}
+	if want := []string{"c1:ok:one", "c2:ok:loop", "c3:ok:mixed", "c4:failed:mixed", "c5:failed:broke"}; !slices.Equal(got, want) {
+		t.Fatalf("spawns %v, want %v", got, want)
+	}
+	if rq := x.Spawns[2].Request; rq == nil || rq.Playbook != "c3.yml" || rq.ExtraVars == nil || x.Spawns[0].Request != nil {
+		t.Fatalf("requests %+v %+v", x.Spawns[2].Request, x.Spawns[0].Request)
+	}
+	if x.Spawns[4].Message != "rejected: budget exhausted (tfansible_budget 0)" || x.Spawns[4].Budget != 0 {
+		t.Fatalf("rejected %+v", x.Spawns[4])
+	}
+	// failed_tasks is unchanged: "mixed" (not ignored) and "gone" (unreachable).
+	if len(x.FailedTasks) != 2 || x.FailedTasks[0].Task != "mixed" || x.FailedTasks[1].Task != "gone" {
+		t.Fatalf("failed tasks %+v", x.FailedTasks)
 	}
 	if x.Spawns[0].Task != "one" || x.Spawns[0].TaskAction != "tfansible.harness.spawn" || x.Spawns[0].TaskUUID != "t1" ||
 		x.Spawns[1].Task != "loop" || x.Spawns[1].Depth != 1 || x.Spawns[1].Playbook != "c2.yml" {

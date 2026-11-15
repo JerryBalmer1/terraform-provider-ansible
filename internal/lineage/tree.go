@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"slices"
 	"time"
@@ -13,16 +14,20 @@ import (
 )
 
 // Tree reads the run rootRunID and, recursively, every run listed in its
-// Record.Children. Each run's lineage is read with ReadExtra from
-// artifactsRoot/<run_id>, which may be the artifacts/<ident> directory itself
-// or its parent holding exactly one run (the action's layout).
+// Record.Children (accepted spawns only; a rejected spawn has no child run).
+// The root run is read with ReadExtra from artifactsRoot/<rootRunID>, which
+// may be the artifacts/<ident> directory itself or its parent holding exactly
+// one run (the action's layout). Every descendant, at any depth, is read from
+// artifactsRoot/<rootRunID>/<run_id> (the spawn executor's layout), falling
+// back to artifactsRoot/<run_id> when that does not exist.
 //
 // rootRunID must be readable; its error is returned as is (matching
 // fs.ErrNotExist when the run is missing). A child whose artifacts are
-// missing is kept as a placeholder with only Record.RunID, Dir (the path
-// that was looked up) and Missing set, so a tree is still complete when a
-// child run was cancelled before it wrote anything. Any other read error, an
-// empty child id, a cycle or a run listed twice fails the whole walk.
+// missing in both places is kept as a placeholder with only Record.RunID, Dir
+// (artifactsRoot/<rootRunID>/<run_id>, where it was expected) and Missing
+// set, so a tree is still complete when a child run was cancelled before it
+// wrote anything. Any other read error, an empty child id, a cycle or a run
+// listed twice fails the whole walk.
 func Tree(artifactsRoot, rootRunID string) (RunTree, error) {
 	t, _, err := ReadTree(artifactsRoot, rootRunID)
 	return t, err
@@ -35,7 +40,7 @@ func ReadTree(artifactsRoot, rootRunID string) (RunTree, map[string]Extra, error
 	if rootRunID == "" {
 		return RunTree{}, nil, errors.New("lineage: tree: empty root run id")
 	}
-	w := walker{root: artifactsRoot, seen: map[string]bool{}, extras: map[string]Extra{}}
+	w := walker{root: artifactsRoot, rootRunID: rootRunID, seen: map[string]bool{}, extras: map[string]Extra{}}
 	t, err := w.walk(rootRunID, nil)
 	if err != nil {
 		return RunTree{}, nil, err
@@ -44,9 +49,10 @@ func ReadTree(artifactsRoot, rootRunID string) (RunTree, map[string]Extra, error
 }
 
 type walker struct {
-	root   string
-	seen   map[string]bool
-	extras map[string]Extra
+	root      string
+	rootRunID string
+	seen      map[string]bool
+	extras    map[string]Extra
 }
 
 func (w *walker) walk(runID string, path []string) (RunTree, error) {
@@ -60,6 +66,15 @@ func (w *walker) walk(runID string, path []string) (RunTree, error) {
 	w.seen[runID] = true
 
 	lookup := filepath.Join(w.root, runID)
+	if len(path) > 1 {
+		// A descendant: nested under the root run first, then flat.
+		nested := filepath.Join(w.root, w.rootRunID, runID)
+		if _, err := os.Stat(nested); err == nil || !errors.Is(err, fs.ErrNotExist) {
+			lookup = nested
+		} else if _, err := os.Stat(lookup); errors.Is(err, fs.ErrNotExist) {
+			lookup = nested // missing in both: report where it was expected
+		}
+	}
 	rec, x, err := ReadExtra(lookup)
 	if err != nil {
 		if len(path) > 1 && errors.Is(err, fs.ErrNotExist) {
@@ -103,10 +118,18 @@ func SpawnNodeID(parentRunID, childRunID string) string {
 //
 // Spawn node: Kind spawn, ID = SpawnNodeID(parent, child), RunID = the
 // parent's run_id, Name = child_run_id (as sdk/lineage.Build names spawns).
-// Status is ok once the spawn is known to have happened (a spawn record
-// exists, or the child run left artifacts), else pending; the child's own
-// outcome is on its run node. The spawn payload itself has no Node field;
-// get it with SpawnRecord.Payload from extras.
+// An accepted spawn's status is ok once the spawn is known to have happened
+// (a spawn record exists, or the child run left artifacts), else pending;
+// the child's own outcome is on its run node. A rejected spawn record
+// (SpawnRecord.Rejected, by the module or after the fact by the spawn
+// executor) is a spawn node with status failed and no child run. The spawn
+// payload itself has no Node field; get it with SpawnRecord.Payload from
+// extras.
+//
+// Order: spawn nodes follow the run's spawn records in extras (the order the
+// live event stream emits them, so both trees list spawns alike), once per
+// child run ID (the first record wins); children in Record.Children with no
+// spawn record follow, in Children order.
 func (t RunTree) Node(extras map[string]Extra) *sdklineage.Node {
 	return runNode(t, extras, nil)
 }
@@ -128,27 +151,55 @@ func runNode(t RunTree, extras map[string]Extra, spawn *SpawnRecord) *sdklineage
 			}
 		}
 	}
-	spawns := map[string]*SpawnRecord{}
-	if x, ok := extras[r.RunID]; ok {
-		for i := range x.Spawns {
-			if _, dup := spawns[x.Spawns[i].ChildRunID]; !dup {
-				spawns[x.Spawns[i].ChildRunID] = &x.Spawns[i]
-			}
+	children := make(map[string]int, len(t.Children))
+	for i, c := range t.Children {
+		if _, dup := children[c.Record.RunID]; !dup {
+			children[c.Record.RunID] = i
 		}
 	}
-	for _, c := range t.Children {
-		sp := spawns[c.Record.RunID]
-		s := &sdklineage.Node{
+	done := make([]bool, len(t.Children))
+	spawnNode := func(childID string, status event.Status) *sdklineage.Node {
+		return &sdklineage.Node{
 			Kind:   event.KindSpawn,
-			ID:     SpawnNodeID(r.RunID, c.Record.RunID),
-			Name:   c.Record.RunID,
+			ID:     SpawnNodeID(r.RunID, childID),
+			Name:   childID,
 			RunID:  r.RunID,
-			Status: event.StatusPending,
+			Status: status,
 		}
-		if sp != nil || !c.Missing {
+	}
+	seen := map[string]bool{}
+	if x, ok := extras[r.RunID]; ok {
+		for i := range x.Spawns {
+			sp := &x.Spawns[i]
+			if seen[sp.ChildRunID] {
+				continue
+			}
+			seen[sp.ChildRunID] = true
+			ci, hasChild := children[sp.ChildRunID]
+			status := event.StatusOK
+			if sp.Rejected() {
+				status = event.StatusFailed
+			}
+			s := spawnNode(sp.ChildRunID, status)
+			// A rejected record's child is not in Children, so its spawn
+			// node has no run under it. Should a hand-edited lineage list
+			// it anyway, the child is kept so no run is lost.
+			if hasChild && !done[ci] {
+				done[ci] = true
+				s.Add(runNode(t.Children[ci], extras, sp))
+			}
+			n.Add(s)
+		}
+	}
+	for i, c := range t.Children {
+		if done[i] {
+			continue
+		}
+		s := spawnNode(c.Record.RunID, event.StatusPending)
+		if !c.Missing {
 			s.Status = event.StatusOK
 		}
-		n.Add(s.Add(runNode(c, extras, sp)))
+		n.Add(s.Add(runNode(c, extras, nil)))
 	}
 	return n
 }

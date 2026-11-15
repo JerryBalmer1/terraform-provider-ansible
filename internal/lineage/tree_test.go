@@ -1,9 +1,12 @@
 package lineage
 
 import (
+	"encoding/json"
 	"errors"
 	"io/fs"
+	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -101,7 +104,45 @@ func TestTreeDirsAndLineage(t *testing.T) {
 		t.Fatal(err)
 	}
 	gone := miss.Children[0]
-	if !gone.Missing || gone.Dir != filepath.Join("testdata", "tree", "missing", "gone") || gone.Children == nil {
+	if !gone.Missing || gone.Dir != filepath.Join("testdata", "tree", "missing", "root", "gone") || gone.Children == nil {
 		t.Errorf("placeholder = %+v", gone)
+	}
+}
+
+// TestTreeNestedArtifacts: the spawn executor keeps every descendant under
+// <artifactsRoot>/<rootRunID>/<run_id>; a run found only at the flat
+// <artifactsRoot>/<run_id> (the older layout) is still read.
+func TestTreeNestedArtifacts(t *testing.T) {
+	base := t.TempDir()
+	write := func(dir, runID, parent string, children ...string) {
+		t.Helper()
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		doc, _ := json.Marshal(map[string]any{"run_id": runID, "parent_run_id": parent, "root_run_id": "root",
+			"status": "successful", "children": children})
+		if err := os.WriteFile(filepath.Join(dir, FileName), doc, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(filepath.Join(base, "root"), "root", "", "a", "flat", "gone")
+	write(filepath.Join(base, "root", "a"), "a", "root", "b")
+	write(filepath.Join(base, "root", "b"), "b", "a") // a grandchild is flat under the root run too
+	write(filepath.Join(base, "flat"), "flat", "root")
+	// A same-named flat directory loses to the nested one.
+	write(filepath.Join(base, "a"), "a", "root", "decoy")
+
+	got, err := Tree(base, "root")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := shape(got); s != "root(successful)[a(successful)[b(successful)] flat(successful) gone!]" {
+		t.Fatalf("tree = %s", s)
+	}
+	dirs := []string{got.Children[0].Dir, got.Children[0].Children[0].Dir, got.Children[1].Dir, got.Children[2].Dir}
+	want := []string{filepath.Join(base, "root", "a"), filepath.Join(base, "root", "b"), filepath.Join(base, "flat"),
+		filepath.Join(base, "root", "gone")}
+	if !slices.Equal(dirs, want) {
+		t.Fatalf("dirs %v, want %v", dirs, want)
 	}
 }

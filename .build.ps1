@@ -2,7 +2,7 @@
 # GNUmakefile targets build, lint, test, docs and testacc. Adapted from terraform-provider-gns3.
 # Tasks: Build, Lint, Test (default: all three), Sdk (vet, lint, tests and schema drift for the
 # sdk/ module; Lint and Test depend on it), Docs, Install, Validate, TestAcc (-Run, -E2EImage),
-# EEImage (-EEImageTag).
+# EEImage (-EEImageTag), Harness (-EEImageTag).
 # InvokeBuild must already be installed (Install-Module InvokeBuild -Scope CurrentUser); this
 # script never installs anything when it is loaded.
 [CmdletBinding()]
@@ -241,6 +241,21 @@ task EEImage {
     $id = docker image inspect --format '{{.Id}}' $EEImageTag
     if ($LASTEXITCODE -ne 0) { throw "docker image inspect $EEImageTag failed with exit code $LASTEXITCODE" }
     Write-Host "Built $EEImageTag ($id). Run: Invoke-Build TestAcc -E2EImage $EEImageTag" -ForegroundColor Green
+}
+
+# Unit tests and the smoke playbook for the tfansible.harness collection, inside the test EE image
+# ($EEImageTag; build it with EEImage). The collection source is mounted read-only, so no
+# __pycache__ lands in the repository and the run tests the source, not the copy baked into the
+# image. ansible-test is not run: it downloads its requirements. Opt-in: not part of the default task.
+task Harness {
+    $src = (Resolve-Path -LiteralPath collections/ansible_collections/tfansible/harness).Path
+    $mount = "${src}:/c/ansible_collections/tfansible/harness:ro"
+    $common = @('run', '--rm', '-e', 'PYTHONDONTWRITEBYTECODE=1', '-v', $mount, '-w', '/tmp')
+    Invoke-Native docker ($common + @('-e', 'PYTHONPATH=/c', '--entrypoint', 'python', $EEImageTag,
+            '-m', 'unittest', '-v', 'ansible_collections.tfansible.harness.tests.unit.plugins.action.test_spawn'))
+    Invoke-Native docker ($common + @('-e', 'ANSIBLE_COLLECTIONS_PATH=/c', '--entrypoint', 'ansible-playbook', $EEImageTag,
+            '/c/ansible_collections/tfansible/harness/tests/smoke/spawn.yml'))
+    Write-Host "tfansible.harness: unit tests and smoke playbook pass in $EEImageTag." -ForegroundColor Green
 }
 
 task . Build, Lint, Test

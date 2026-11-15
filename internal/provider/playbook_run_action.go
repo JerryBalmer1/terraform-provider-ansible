@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -13,10 +14,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/hashicorp/terraform-plugin-framework-validators/int64validator"
 	"github.com/hashicorp/terraform-plugin-framework/action"
 	"github.com/hashicorp/terraform-plugin-framework/action/schema"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	tfpath "github.com/hashicorp/terraform-plugin-framework/path"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-framework/types/basetypes"
 	"github.com/hashicorp/terraform-plugin-log/tflog"
@@ -85,7 +88,20 @@ type playbookRunModel struct {
 	SSHPrivateKey      types.String  `tfsdk:"ssh_private_key"`
 	SecretExtraVars    types.Dynamic `tfsdk:"secret_extra_vars"`
 	HostSecrets        types.Map     `tfsdk:"host_secrets"`
+	MaxDepth           types.Int64   `tfsdk:"max_depth"`
+	Budget             types.Int64   `tfsdk:"budget"`
 }
+
+// Spawn limits for a root run when max_depth or budget is unset. Action
+// schemas have no Default, so buildRun treats null as these values.
+const (
+	runDefaultMaxDepth = 3
+	runDefaultBudget   = 10
+)
+
+// runLineageVarPrefix is reserved for the lineage extra vars the provider
+// sets (exec.ExtraVar*); user extra_vars and secret_extra_vars may not use it.
+const runLineageVarPrefix = "tfansible_"
 
 type runTargetModel struct {
 	Container types.Object `tfsdk:"container"`
@@ -297,6 +313,21 @@ func (a *playbookRunAction) Schema(_ context.Context, _ action.SchemaRequest, re
 					"streamed project directory and passed with `-e @file`; never written to `env/extravars` or the controller disk. " +
 					"Keys must not overlap `extra_vars`. String values of 4 or more characters are masked in the returned artifacts and messages. Pass an ephemeral value (ephemeral variable or ephemeral resource output); a literal is stored in the saved plan file.",
 			},
+			"max_depth": schema.Int64Attribute{
+				Optional:   true,
+				Validators: []validator.Int64{int64validator.AtLeast(0)},
+				MarkdownDescription: fmt.Sprintf("The deepest a spawned child run may sit in the run tree (this root run is depth 0; `0` means unbounded). "+
+					"Enforced by `tfansible.harness.spawn` and by the provider. Passed to every run as the `tfansible_max_depth` extra variable. "+
+					"Unset means `%d` (action arguments cannot carry a schema default, so the provider applies it).", runDefaultMaxDepth),
+			},
+			"budget": schema.Int64Attribute{
+				Optional:   true,
+				Validators: []validator.Int64{int64validator.AtLeast(0)},
+				MarkdownDescription: fmt.Sprintf("The most descendant runs the whole run tree may start: a running total the provider decrements "+
+					"for each child it starts (`0` means no spawns). Passed to every run as the `tfansible_budget` extra variable. "+
+					"Children start after this root run finishes. "+
+					"Unset means `%d` (action arguments cannot carry a schema default, so the provider applies it).", runDefaultBudget),
+			},
 		},
 	}
 }
@@ -351,11 +382,32 @@ func (a *playbookRunAction) validate(ctx context.Context, m *playbookRunModel, d
 		if v.IsNull() || v.IsUnknown() || v.IsUnderlyingValueUnknown() || v.IsUnderlyingValueNull() {
 			continue
 		}
-		switch v.UnderlyingValue().(type) {
-		case types.Object, types.Map:
+		var keys []string
+		switch u := v.UnderlyingValue().(type) {
+		case types.Object:
+			for k := range u.Attributes() {
+				keys = append(keys, k)
+			}
+		case types.Map:
+			for k := range u.Elements() {
+				keys = append(keys, k)
+			}
 		default:
 			diags.AddAttributeError(tfpath.Root(name), "Invalid "+name,
 				name+" must be an object or a map of variables.")
+		}
+		var reserved []string
+		for _, k := range keys {
+			if strings.HasPrefix(k, runLineageVarPrefix) {
+				reserved = append(reserved, k)
+			}
+		}
+		if len(reserved) > 0 {
+			slices.Sort(reserved)
+			diags.AddAttributeError(tfpath.Root(name), "Reserved variable name in "+name,
+				fmt.Sprintf("Variable names starting with %q are reserved for the run lineage the provider passes to every run "+
+					"(run ids, depth, max_depth, budget); found: %s. Rename them, and set max_depth or budget through the action arguments.",
+					runLineageVarPrefix, strings.Join(reserved, ", ")))
 		}
 	}
 	if !m.HostSecrets.IsNull() && !m.HostSecrets.IsUnknown() {
@@ -457,6 +509,10 @@ type runPlan struct {
 	opts    exec.RunOpts
 	scrub   *runScrubber
 	secrets bool
+	// lineage places the run in its run tree. Its ExtraVars() are in
+	// dd.ExtraVars and its Labels() in opts.Labels. A root run has
+	// RootRunID == RunID, Depth 0 and the action's max_depth and budget.
+	lineage exec.Lineage
 }
 
 func (a *playbookRunAction) buildRun(ctx context.Context, m *playbookRunModel) (*runPlan, diag.Diagnostics) {
@@ -643,6 +699,18 @@ func (a *playbookRunAction) buildRun(ctx context.Context, m *playbookRunModel) (
 		}
 	}
 
+	// Lineage: every run the action starts is a root run. Its tfansible_*
+	// extra vars win over user keys (validate already rejects that prefix).
+	maxDepth, budget := int64(runDefaultMaxDepth), int64(runDefaultBudget)
+	if !m.MaxDepth.IsNull() && !m.MaxDepth.IsUnknown() {
+		maxDepth = m.MaxDepth.ValueInt64()
+	}
+	if !m.Budget.IsNull() && !m.Budget.IsUnknown() {
+		budget = m.Budget.ValueInt64()
+	}
+	p.lineage = exec.Lineage{RunID: p.runID, RootRunID: p.runID, Depth: 0, MaxDepth: int(maxDepth), Budget: int(budget)}
+	maps.Copy(extra, p.lineage.ExtraVars())
+
 	var inventory []byte
 	if s := m.Inventory.ValueString(); s != "" {
 		inventory = []byte(s)
@@ -671,9 +739,9 @@ func (a *playbookRunAction) buildRun(ctx context.Context, m *playbookRunModel) (
 		p.dd.VaultID = m.VaultID.ValueString()
 	}
 	p.opts.Env = map[string]string{exec.RunIDEnv: p.runID}
-	// Every run the action starts is a root run; the labels let Cancel find
-	// its worker (and anything it spawns) by LabelRootRunID.
-	p.opts.Labels = exec.Lineage{RunID: p.runID, RootRunID: p.runID}.Labels()
+	// The labels let Cancel find the worker (and anything it spawns) by
+	// LabelRootRunID.
+	p.opts.Labels = p.lineage.Labels()
 	return p, diags
 }
 
@@ -685,7 +753,39 @@ func runDuration(s types.String) time.Duration {
 	return d
 }
 
+// execute runs the root run, then every child run its tree spawned.
+//
+// Spawns: tfansible.harness.spawn only records a request (the EE has no
+// Docker socket). Once the root run finished, the spawn executor
+// (spawn_exec.go) starts the accepted requests breadth-first, one at a time,
+// on the same target, under <artifacts_dir>/<root_run_id>/<child_run_id>/,
+// holding the tree's running budget. A child is reported like the root: a
+// failed child is an error diagnostic naming its run_id.
 func (a *playbookRunAction) execute(ctx context.Context, p *runPlan, resp *action.InvokeResponse) {
+	status := a.executeRun(ctx, p, resp)
+	x := &spawnExecutor{
+		run:      func(ctx context.Context, c *runPlan) string { return a.executeRun(ctx, c, resp) },
+		progress: func(msg string) { runSendProgress(resp, msg) },
+	}
+	outs, warns, err := x.execute(ctx, p, status)
+	for _, w := range warns {
+		resp.Diagnostics.AddWarning("Spawn bookkeeping", p.scrub.String(w))
+	}
+	for _, o := range outs {
+		if o.Rejected {
+			resp.Diagnostics.AddWarning("Spawn rejected",
+				fmt.Sprintf("Run %s did not start child run %s: %s", o.ParentRunID, o.RunID, p.scrub.String(o.Message)))
+		}
+	}
+	if err != nil && !resp.Diagnostics.HasError() {
+		resp.Diagnostics.AddError("Spawned runs cancelled", fmt.Sprintf("Run tree %s: %v", p.runID, err))
+	}
+}
+
+// executeRun runs one plan (the root run or a spawned child) to completion,
+// reports it into resp and returns its runner status ("successful", "failed",
+// ...; "error" when the run could not start or its output was not understood).
+func (a *playbookRunAction) executeRun(ctx context.Context, p *runPlan, resp *action.InvokeResponse) string {
 	tflog.Info(ctx, "ansible_playbook_run starting", map[string]any{
 		"run_id": p.runID, "target": p.target.Kind, "image": p.opts.Image, "artifacts": p.dir,
 		"playbook": p.dd.Playbook,
@@ -693,23 +793,23 @@ func (a *playbookRunAction) execute(ctx context.Context, p *runPlan, resp *actio
 	target, err := a.deps.newTarget(p.target)
 	if err != nil {
 		resp.Diagnostics.AddError("Cannot create the execution target", err.Error())
-		return
+		return "error"
 	}
 
 	// A re-run with the same run_id replaces the previous artifacts.
 	if err := os.RemoveAll(p.dir); err != nil {
 		resp.Diagnostics.AddError("Cannot clear the artifacts directory", err.Error())
-		return
+		return "error"
 	}
 	if err := os.MkdirAll(p.dir, 0o700); err != nil {
 		resp.Diagnostics.AddError("Cannot create the artifacts directory", err.Error())
-		return
+		return "error"
 	}
 
 	in, err := a.deps.encode(ctx, p.dd)
 	if err != nil {
 		resp.Diagnostics.AddError("Cannot build the runner transmit stream", p.scrub.String(err.Error()))
-		return
+		return "error"
 	}
 
 	runCtx, cancel := context.WithCancel(ctx)
@@ -734,7 +834,7 @@ func (a *playbookRunAction) execute(ctx context.Context, p *runPlan, resp *actio
 	}()
 
 	sink := &playbookRunSink{progress: func(s string) { runSendProgress(resp, s) }, scrub: p.scrub.String}
-	if err := sink.startEnvelopes(p.dir, p.opts.Labels, p.dd.Playbook, event.TargetKind(p.target.Kind)); err != nil {
+	if err := sink.startEnvelopes(p.dir, p.lineage, p.dd.Playbook, event.TargetKind(p.target.Kind)); err != nil {
 		tflog.Warn(ctx, "not writing the run's event stream", map[string]any{"error": err.Error()})
 	}
 	res, decErr := a.deps.decode(runCtx, pr, sink, stream.WithArtifactsDir(p.dir))
@@ -761,7 +861,7 @@ func (a *playbookRunAction) execute(ctx context.Context, p *runPlan, resp *actio
 		tflog.Info(ctx, "masked secret values in run artifacts", map[string]any{"files": n})
 	}
 
-	a.report(ctx, p, res, decErr, rr.code, rr.err, sink, resp)
+	return a.report(ctx, p, res, decErr, rr.code, rr.err, sink, resp)
 }
 
 // finishEventStream ends the sdk event stream with the run's terminal status
@@ -818,7 +918,7 @@ func (a *playbookRunAction) cancelOnAbort(ctx context.Context, target exec.Targe
 	}
 }
 
-func (a *playbookRunAction) report(ctx context.Context, p *runPlan, res stream.Result, decErr error, code int, runErr error, sink *playbookRunSink, resp *action.InvokeResponse) {
+func (a *playbookRunAction) report(ctx context.Context, p *runPlan, res stream.Result, decErr error, code int, runErr error, sink *playbookRunSink, resp *action.InvokeResponse) string {
 	where := fmt.Sprintf("Artifacts: %s. Read the result with data \"ansible_run\" (run_id = %q).", p.dir, p.runID)
 	var exitErr *exec.ExitError
 	stderr := ""
@@ -829,10 +929,10 @@ func (a *playbookRunAction) report(ctx context.Context, p *runPlan, res stream.R
 	switch {
 	case errors.As(runErr, &tErr):
 		resp.Diagnostics.AddError("Playbook run timed out", fmt.Sprintf("Run %s: %v.\n\n%s%s", p.runID, tErr, sink.failureDetail(), where))
-		return
+		return "timeout"
 	case ctx.Err() != nil:
 		resp.Diagnostics.AddError("Playbook run cancelled", fmt.Sprintf("Run %s was cancelled: %v. %s", p.runID, ctx.Err(), where))
-		return
+		return "canceled"
 	case decErr != nil:
 		cause := ""
 		if runErr != nil && exitErr == nil && !errors.Is(runErr, context.Canceled) {
@@ -840,10 +940,10 @@ func (a *playbookRunAction) report(ctx context.Context, p *runPlan, res stream.R
 		}
 		resp.Diagnostics.AddError("Cannot read the worker output stream",
 			fmt.Sprintf("Run %s (worker exit code %d): %s.%s%s\n\n%s", p.runID, code, p.scrub.String(decErr.Error()), cause, stderr, where))
-		return
+		return "error"
 	case runErr != nil && exitErr == nil:
 		resp.Diagnostics.AddError("Playbook run failed to execute", fmt.Sprintf("Run %s on the %s target: %s. %s", p.runID, p.target.Kind, p.scrub.String(runErr.Error()), where))
-		return
+		return "error"
 	}
 
 	status := res.Status
@@ -885,6 +985,7 @@ func (a *playbookRunAction) report(ctx context.Context, p *runPlan, res stream.R
 		resp.Diagnostics.AddError("Playbook run ended without a final status",
 			fmt.Sprintf("Run %s: the worker stream ended without a terminal status (got %q, worker exit code %d).%s\n\n%s", p.runID, status, code, stderr, where))
 	}
+	return status
 }
 
 func runSummary(l lineage.Record, ok bool) string {

@@ -1,7 +1,9 @@
 package provider
 
 import (
+	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -24,6 +26,7 @@ import (
 	"github.com/JerryBalmer1/terraform-provider-ansible/internal/lineage"
 	"github.com/JerryBalmer1/terraform-provider-ansible/internal/runner/datadir"
 	"github.com/JerryBalmer1/terraform-provider-ansible/internal/runner/stream"
+	"github.com/JerryBalmer1/terraform-provider-ansible/sdk/event"
 )
 
 const testImage = "registry.example/ee@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
@@ -240,11 +243,98 @@ func TestPlaybookRunActionLabels(t *testing.T) {
 	}
 }
 
+// runLineageCase runs the action with the fakes and returns the encoded data
+// dir's extra vars and the run envelope's payload from events.jsonl.
+func runLineageCase(t *testing.T, runID, extra string) (map[string]any, event.RunPayload) {
+	t.Helper()
+	rec := useFakes(t, &fakeTarget{output: scenario(false, "")})
+	artifacts := t.TempDir()
+	body := fmt.Sprintf(`
+    content       = %q
+    playbook      = "site.yml"
+    run_id        = %q
+    artifacts_dir = %q
+    target = { container = { image = %q } }
+    extra_vars = { app = "web" }
+%s
+`, hclPath(writeProject(t)), runID, hclPath(artifacts), testImage, extra)
+	resource.UnitTest(t, runTestCase(resource.TestStep{Config: playbookRunConfig(body)}))
+
+	rec.mu.Lock()
+	vars := maps.Clone(rec.dd.ExtraVars)
+	rec.mu.Unlock()
+
+	f, err := os.Open(filepath.Join(artifacts, runID, runEventStreamFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	sc := bufio.NewScanner(f)
+	sc.Buffer(nil, 1<<20)
+	for sc.Scan() {
+		var e event.Envelope
+		if err := json.Unmarshal(sc.Bytes(), &e); err != nil {
+			t.Fatalf("envelope %q: %v", sc.Text(), err)
+		}
+		if e.Kind != event.KindRun {
+			continue
+		}
+		if e.RunID != runID || e.RootRunID != runID || e.ParentRunID != "" || e.ParentID != "" {
+			t.Fatalf("run envelope lineage %+v", e)
+		}
+		p, err := e.Run()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return vars, p
+	}
+	t.Fatalf("no run envelope in %s (scan error %v)", runEventStreamFile, sc.Err())
+	return nil, event.RunPayload{}
+}
+
+// TestPlaybookRunActionLineageDefaults checks a root run with max_depth and
+// budget unset: the lineage extra vars carry the defaults next to the user's
+// extra_vars, and the run envelope carries max_depth and budget.
+func TestPlaybookRunActionLineageDefaults(t *testing.T) {
+	vars, p := runLineageCase(t, "lin-1", "")
+	want := map[string]any{
+		exec.ExtraVarRunID:       "lin-1",
+		exec.ExtraVarRootRunID:   "lin-1",
+		exec.ExtraVarParentRunID: "",
+		exec.ExtraVarDepth:       0,
+		exec.ExtraVarMaxDepth:    runDefaultMaxDepth,
+		exec.ExtraVarBudget:      runDefaultBudget,
+		"app":                    "web",
+	}
+	if !maps.Equal(vars, want) {
+		t.Fatalf("extra vars = %v, want %v", vars, want)
+	}
+	if runDefaultMaxDepth != 3 || runDefaultBudget != 10 {
+		t.Fatalf("defaults changed: max_depth %d budget %d", runDefaultMaxDepth, runDefaultBudget)
+	}
+	if p.Depth != 0 || p.MaxDepth != 3 || p.Budget != 10 || p.Playbook != "site.yml" {
+		t.Fatalf("run payload %+v", p)
+	}
+}
+
+// TestPlaybookRunActionLineageExplicit checks explicit max_depth and budget
+// reach the extra vars and the run envelope.
+func TestPlaybookRunActionLineageExplicit(t *testing.T) {
+	vars, p := runLineageCase(t, "lin-2", "max_depth = 5\n    budget = 2")
+	if vars[exec.ExtraVarMaxDepth] != 5 || vars[exec.ExtraVarBudget] != 2 || vars[exec.ExtraVarDepth] != 0 || vars["app"] != "web" {
+		t.Fatalf("extra vars = %v", vars)
+	}
+	if p.MaxDepth != 5 || p.Budget != 2 {
+		t.Fatalf("run payload %+v", p)
+	}
+}
+
 // TestPlaybookRunExecuteCancel checks when execute calls target.Cancel: on a
 // target timeout and on context cancellation (with the root run id), never on
 // a normal success or failure, and that a failing Cancel is only a warning.
 func TestPlaybookRunExecuteCancel(t *testing.T) {
-	labels := exec.Lineage{RunID: "c1", RootRunID: "c1"}.Labels()
+	lin := exec.Lineage{RunID: "c1", RootRunID: "c1", MaxDepth: runDefaultMaxDepth, Budget: runDefaultBudget}
+	labels := lin.Labels()
 	cases := map[string]struct {
 		tgt         *fakeTarget
 		cancelCtx   bool
@@ -292,9 +382,10 @@ func TestPlaybookRunExecuteCancel(t *testing.T) {
 			resp := &action.InvokeResponse{}
 			a.execute(ctx, &runPlan{
 				runID: "c1", dir: filepath.Join(t.TempDir(), "c1"),
-				dd:     datadir.DataDir{Project: os.DirFS(writeProject(t))},
-				opts:   exec.RunOpts{Labels: labels},
-				target: runTargetConfig{Kind: runTargetContainer}, scrub: newRunScrubber(nil),
+				dd:      datadir.DataDir{Project: os.DirFS(writeProject(t))},
+				opts:    exec.RunOpts{Labels: labels},
+				lineage: lin,
+				target:  runTargetConfig{Kind: runTargetContainer}, scrub: newRunScrubber(nil),
 			}, resp)
 
 			if got := tc.tgt.cancelled(); !slices.Equal(got, tc.wantCancels) {
@@ -377,6 +468,38 @@ func TestPlaybookRunActionValidation(t *testing.T) {
     extra_vars = ["a"]
     target = { container = { image = %q } }`, content, testImage),
 			want: `extra_vars must be an object`,
+		},
+		"reserved extra_vars key": {
+			body: fmt.Sprintf(`content = %q
+    playbook = "site.yml"
+    run_id = "t"
+    extra_vars = { app = "web", tfansible_budget = 99 }
+    target = { container = { image = %q } }`, content, testImage),
+			want: `(?s)Reserved variable name in extra_vars.*tfansible_budget`,
+		},
+		"reserved secret_extra_vars key": {
+			body: fmt.Sprintf(`content = %q
+    playbook = "site.yml"
+    run_id = "t"
+    secret_extra_vars = { tfansible_run_id = "x" }
+    target = { container = { image = %q } }`, content, testImage),
+			want: `(?s)Reserved variable name in secret_extra_vars.*tfansible_run_id`,
+		},
+		"negative max_depth": {
+			body: fmt.Sprintf(`content = %q
+    playbook = "site.yml"
+    run_id = "t"
+    max_depth = -1
+    target = { container = { image = %q } }`, content, testImage),
+			want: `(?s)max_depth.*at least 0`,
+		},
+		"negative budget": {
+			body: fmt.Sprintf(`content = %q
+    playbook = "site.yml"
+    run_id = "t"
+    budget = -1
+    target = { container = { image = %q } }`, content, testImage),
+			want: `(?s)budget.*at least 0`,
 		},
 	}
 	for name, tc := range cases {

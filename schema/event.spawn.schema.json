@@ -5,7 +5,7 @@
   "description": "Payload of a spawn event.",
   "properties": {
     "budget": {
-      "minimum": 1,
+      "minimum": 0,
       "type": "integer"
     },
     "child_run_id": {
@@ -19,6 +19,9 @@
     "max_depth": {
       "minimum": 0,
       "type": "integer"
+    },
+    "message": {
+      "type": "string"
     },
     "playbook": {
       "minLength": 1,

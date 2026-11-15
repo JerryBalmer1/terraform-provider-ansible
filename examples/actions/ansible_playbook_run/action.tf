@@ -48,6 +48,10 @@ action "ansible_playbook_run" "site" {
     tags     = ["web"]
     timeouts = { idle = "10m", job = "1h" }
 
+    # Spawn limits for runs started with tfansible.harness.spawn (defaults 3 and 10).
+    max_depth = 2
+    budget    = 5
+
     # Write-only: pass ephemeral values (a literal would be stored in the saved plan file).
     ssh_private_key   = ephemeral.ansible_ssh_identity.deploy.private_key_openssh
     become_password   = var.become_password

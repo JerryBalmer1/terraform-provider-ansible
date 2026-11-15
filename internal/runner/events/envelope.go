@@ -32,7 +32,11 @@ type RunInfo struct {
 //	playbook_on_play_start          -> play  (running; the previous play and task end)
 //	playbook_on_*task_start         -> task  (running; the previous task ends)
 //	runner_on_ok|failed|skipped|unreachable -> TaskPayload.Hosts of the open task
-//	runner_on_ok with res.tfansible_spawn   -> spawn (ok) under the spawning task
+//	runner_on_ok|failed with res.tfansible_spawn (own or in res.results)
+//	                                -> spawn under the spawning task, one per
+//	                                   record and child run: ok for an accepted
+//	                                   record, failed (payload.message) for a
+//	                                   rejected one (record status "failed")
 //	playbook_on_stats               -> RunPayload.Stats, ChangedHosts, FailedHosts
 //	Finish (terminal runner status) -> run   (terminal, with rc)
 //
@@ -53,8 +57,9 @@ type Mapper struct {
 	// after-the-fact tree (lineage.RunTree.Node) uses; NewMapper sets
 	// DefaultSpawnNodeID and the provider sets lineage.SpawnNodeID.
 	SpawnNodeID func(parentRunID, childRunID string) string
-	// Dropped counts spawn results that did not make a valid spawn envelope
-	// (for example a zero budget or a child id equal to the run's own).
+	// Dropped counts spawn records that did not make a valid spawn envelope
+	// (for example an accepted record with a zero budget or a child id equal
+	// to the run's own, or an empty playbook).
 	Dropped int
 
 	seq       int64
@@ -84,9 +89,14 @@ func NewMapper(info RunInfo) *Mapper {
 
 // SpawnResultKey is the key a tfansible.harness.spawn task result carries:
 // {"tfansible_spawn": {"child_run_id", "playbook", "depth", "max_depth",
-// "budget"}}. Same contract as internal/lineage.SpawnResultKey and the
-// lineage plugin.
+// "budget", "status", "message", "request"}}. Same contract as
+// internal/lineage.SpawnResultKey and the lineage plugin
+// (collections/ansible_collections/tfansible/harness/README.md).
 const SpawnResultKey = "tfansible_spawn"
+
+// spawnStatusFailed is a rejected spawn record's status (as
+// internal/lineage.SpawnStatusFailed).
+const spawnStatusFailed = "failed"
 
 // DefaultSpawnNodeID is "<parent_run_id>/spawn/<child_run_id>", the same
 // formula as internal/lineage.SpawnNodeID (this package cannot import it).
@@ -162,7 +172,7 @@ func (m *Mapper) Event(ev Event) ([]event.Envelope, error) {
 		}
 	case RunnerOnOK, RunnerOnFailed, RunnerOnSkipped, RunnerOnUnreachable:
 		m.hostResult(ev)
-		if ev.Event == RunnerOnOK {
+		if ev.Event == RunnerOnOK || ev.Event == RunnerOnFailed {
 			m.spawns(ev, ts, emit)
 		}
 	case PlaybookOnStats:
@@ -263,12 +273,15 @@ func (m *Mapper) hostResult(ev Event) {
 }
 
 // spawns emits one spawn envelope per tfansible_spawn record in a
-// runner_on_ok result (its own, then each looped item in res.results), once
-// per child run. The spawn hangs under the open task when the result belongs
-// to it, else under the run. Records that would not validate are counted in
-// Dropped and skipped, so the stream never holds an invalid line.
+// runner_on_ok or runner_on_failed result (its own, then each looped item in
+// res.results; a looped task may end runner_on_failed with accepted items),
+// once per child run. The status comes from the record, not the event: ok
+// for an accepted record, failed for a rejected one, whose payload carries
+// the rejection message. The spawn hangs under the open task when the result
+// belongs to it, else under the run. Records that would not validate are
+// counted in Dropped and skipped, so the stream never holds an invalid line.
 func (m *Mapper) spawns(ev Event, at time.Time, emit func(event.Envelope, error) error) {
-	var d RunnerOnOKData
+	var d RunnerOnFailedData // superset of the ok shape
 	if unmarshalData(ev, &d) != nil {
 		return
 	}
@@ -276,15 +289,21 @@ func (m *Mapper) spawns(ev Event, at time.Time, emit func(event.Envelope, error)
 	if m.task != nil && (d.TaskUUID == "" || d.TaskUUID == m.task.id) {
 		parent = m.task.id
 	}
-	for _, p := range spawnPayloads(d.Res) {
+	for _, r := range spawnPayloads(d.Res) {
+		p := r.payload
 		if m.spawned[p.ChildRunID] {
 			continue
 		}
-		e := m.base(event.KindSpawn, m.SpawnNodeID(m.info.RunID, p.ChildRunID), parent, at, event.StatusOK)
+		status := event.StatusOK
+		if r.rejected {
+			status = event.StatusFailed
+		}
+		e := m.base(event.KindSpawn, m.SpawnNodeID(m.info.RunID, p.ChildRunID), parent, at, status)
 		e.StartedAt, e.EndedAt = timePtr(at), timePtr(at)
 		// Envelope.Validate leaves the schema's minimums to the JSON Schema
-		// (schema/event.spawn.schema.json); check them here too.
-		schemaOK := p.Playbook != "" && p.Depth >= 1 && p.Budget >= 1 && p.MaxDepth >= 0
+		// (schema/event.spawn.schema.json) and checks budget >= 1 for an
+		// accepted spawn itself; check the minimums here too.
+		schemaOK := p.Playbook != "" && p.Depth >= 1 && p.Budget >= 0 && p.MaxDepth >= 0
 		if err := e.SetPayload(p); err != nil || !schemaOK || e.Validate() != nil {
 			m.seq-- // the envelope is not written; keep seq dense
 			m.Dropped++
@@ -298,16 +317,24 @@ func (m *Mapper) spawns(ev Event, at time.Time, emit func(event.Envelope, error)
 	}
 }
 
+// spawnRecord is one tfansible_spawn record as the mapper sees it.
+type spawnRecord struct {
+	payload  event.SpawnPayload
+	rejected bool // status "failed"
+}
+
 // spawnPayloads mirrors the lineage plugin's _spawns_from_result and
 // internal/lineage's spawnsFromResult: res.tfansible_spawn, then
 // res.results[].tfansible_spawn; records without child_run_id are dropped;
-// ints may arrive as decimal strings.
-func spawnPayloads(res json.RawMessage) []event.SpawnPayload {
+// ints may arrive as decimal strings; a missing status is "ok". The message
+// is kept as given, so the payload equals internal/lineage's
+// SpawnRecord.Payload.
+func spawnPayloads(res json.RawMessage) []spawnRecord {
 	var top map[string]any
 	if len(res) == 0 || json.Unmarshal(res, &top) != nil {
 		return nil
 	}
-	var out []event.SpawnPayload
+	var out []spawnRecord
 	add := func(v map[string]any) {
 		sp, ok := v[SpawnResultKey].(map[string]any)
 		if !ok {
@@ -318,9 +345,15 @@ func spawnPayloads(res json.RawMessage) []event.SpawnPayload {
 			return
 		}
 		pb, _ := sp["playbook"].(string)
-		out = append(out, event.SpawnPayload{
-			ChildRunID: id, Playbook: pb,
-			Depth: spawnInt(sp["depth"]), MaxDepth: spawnInt(sp["max_depth"]), Budget: spawnInt(sp["budget"]),
+		status, _ := sp["status"].(string)
+		msg, _ := sp["message"].(string)
+		out = append(out, spawnRecord{
+			payload: event.SpawnPayload{
+				ChildRunID: id, Playbook: pb,
+				Depth: spawnInt(sp["depth"]), MaxDepth: spawnInt(sp["max_depth"]), Budget: spawnInt(sp["budget"]),
+				Message: msg,
+			},
+			rejected: status == spawnStatusFailed,
 		})
 	}
 	add(top)

@@ -1,55 +1,138 @@
 ---
-# Smoke test for tfansible.harness.spawn: every lineage rule refuses with its
-# reason, and a spawn that passes them fails as not implemented, without a
-# tfansible_spawn record. See the collection README for how to run it.
+# Smoke test for tfansible.harness.spawn: an accepted spawn returns its request,
+# each lineage rule rejects with its reason and a failed record, and invalid
+# input fails without a record. See the collection README for how to run it.
 #
 # The provider passes the lineage as extra variables; here play vars stand in
-# for them so one task can override tfansible_depth (extra vars cannot be
-# overridden per task).
+# for them so a case can override one per task (extra vars cannot be
+# overridden).
 - name: Smoke test tfansible.harness.spawn
   hosts: localhost
   gather_facts: false
   vars:
     tfansible_run_id: smoke-root
-    tfansible_parent_run_id: ""
-    tfansible_root_run_id: smoke-root
     tfansible_depth: 0
     tfansible_max_depth: 2
-    tfansible_budget: 2
-    cases:
-      - {name: valid, child: smoke-child-1, budget: 2, msg: "starting the child run is not implemented"}
-      - {name: budget zero, child: smoke-child-1, budget: 0, msg: "budget must be at least 1, got 0"}
-      - {name: budget over parent, child: smoke-child-1, budget: 3, msg: "budget 3 exceeds this run's tfansible_budget 2"}
-      - {name: own run id, child: smoke-root, budget: 1, msg: "equals this run's tfansible_run_id"}
-      - {name: unsafe id, child: "../x", budget: 1, msg: "child_run_id must match"}
+    tfansible_budget: 5
+    rejections:
+      - name: self-spawn
+        child: smoke-root
+        depth: 0
+        budget: 5
+        msg: "rejected: child_run_id 'smoke-root' equals this run's tfansible_run_id"
+      - name: too deep
+        child: smoke-child-2
+        depth: 2
+        budget: 5
+        msg: "rejected: child depth 3 exceeds tfansible_max_depth 2"
+      - name: budget exhausted
+        child: smoke-child-3
+        depth: 0
+        budget: 0
+        msg: "rejected: budget exhausted (tfansible_budget 0)"
+      - name: self-spawn wins over depth and budget
+        child: smoke-root
+        depth: 2
+        budget: 0
+        msg: "rejected: child_run_id 'smoke-root' equals this run's tfansible_run_id"
+    invalid:
+      - {name: unsafe id, args: {child_run_id: "../x", playbook: child.yml}, msg: "child_run_id must match"}
+      - {name: empty playbook, args: {child_run_id: smoke-child-4, playbook: ""}, msg: "playbook must be a non-empty string"}
+      - name: reserved extra var
+        args: {child_run_id: smoke-child-4, playbook: child.yml, extra_vars: {tfansible_budget: 99}}
+        msg: "may not set tfansible_* keys"
+      - {name: budget argument, args: {child_run_id: smoke-child-4, playbook: child.yml, budget: 1}, msg: "Invalid options"}
   tasks:
-    - name: Spawn ({{ item.name }})
+    - name: Spawn (accepted)
+      tfansible.harness.spawn:
+        child_run_id: smoke-child-1
+        playbook: child.yml
+        limit: localhost
+        extra_vars:
+          canary: true
+      register: accepted
+
+    - name: Check the accepted spawn returned its request
+      ansible.builtin.assert:
+        that:
+          - accepted is changed
+          - accepted is not failed
+          - accepted.tfansible_spawn == expected
+      vars:
+        expected:
+          child_run_id: smoke-child-1
+          playbook: child.yml
+          depth: 1
+          max_depth: 2
+          budget: 5
+          status: ok
+          request:
+            child_run_id: smoke-child-1
+            parent_run_id: smoke-root
+            root_run_id: smoke-root
+            playbook: child.yml
+            limit: localhost
+            extra_vars:
+              canary: true
+            depth: 1
+            max_depth: 2
+            budget: 5
+
+    - name: Spawn (rejected, {{ item.name }})
       tfansible.harness.spawn:
         child_run_id: "{{ item.child }}"
         playbook: child.yml
-        budget: "{{ item.budget }}"
-      loop: "{{ cases }}"
-      register: spawned
-      ignore_errors: true
-
-    - name: Spawn past max_depth
-      tfansible.harness.spawn:
-        child_run_id: smoke-child-2
-        playbook: child.yml
-        budget: 1
       vars:
-        tfansible_depth: 2
-      register: too_deep
+        tfansible_depth: "{{ item.depth }}"
+        tfansible_budget: "{{ item.budget }}"
+      loop: "{{ rejections }}"
+      loop_control:
+        label: "{{ item.name }}"
+      register: rejected
       ignore_errors: true
 
-    - name: Check each case failed for its reason and returned no spawn record
+    - name: Check each rejection failed with its reason and a failed record
+      ansible.builtin.assert:
+        that:
+          - item.0 is failed
+          - item.0 is not changed
+          - item.0.msg == item.1.msg
+          - item.0.tfansible_spawn.status == 'failed'
+          - item.0.tfansible_spawn.message == item.1.msg
+          - item.0.tfansible_spawn.child_run_id == item.1.child
+          - item.0.tfansible_spawn.depth == item.1.depth | int + 1
+          - item.0.tfansible_spawn.budget == item.1.budget | int
+          - item.0.tfansible_spawn.request is not defined
+        quiet: true
+      loop: "{{ rejected.results | zip(rejections) | list }}"
+      loop_control:
+        label: "{{ item.1.name }}"
+
+    - name: Spawn (invalid, {{ item.name }})
+      tfansible.harness.spawn: "{{ item.args }}"
+      loop: "{{ invalid }}"
+      loop_control:
+        label: "{{ item.name }}"
+      register: invalid_results
+      ignore_errors: true
+
+    - name: Spawn (invalid, no tfansible_run_id)
+      tfansible.harness.spawn:
+        child_run_id: smoke-child-5
+        playbook: child.yml
+      vars:
+        tfansible_run_id: ""
+      register: no_run_id
+      ignore_errors: true
+
+    - name: Check invalid input failed without a record
       ansible.builtin.assert:
         that:
           - item.0 is failed
           - item.1 in item.0.msg
           - item.0.tfansible_spawn is not defined
         quiet: true
-      loop: "{{ spawned.results | zip(cases | map(attribute='msg')) | list
-                + [[too_deep, 'child depth 3 exceeds tfansible_max_depth 2']] }}"
+      loop: "{{ invalid_results.results | zip(invalid | map(attribute='msg')) | list
+                + [[no_run_id, 'no valid tfansible_run_id']] }}"
       loop_control:
         label: "{{ item.1 }}"

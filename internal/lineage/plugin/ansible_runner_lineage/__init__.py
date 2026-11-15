@@ -15,11 +15,18 @@ other artifacts.
 Run lineage: the run's own run_id, parent_run_id, root_run_id, depth,
 max_depth and budget come from the ``tfansible_*`` extra variables (read from
 ``<private_data_dir>/env/extravars`` and ``runner_config.extra_vars``, never
-from the environment). Spawns: a ``runner_on_ok`` whose result carries a
-``tfansible_spawn`` object (the tfansible.harness.spawn module's return,
-``{child_run_id, playbook, depth, max_depth, budget}``; also inside looped
-``results``) is recorded in ``spawns`` with the task that spawned it, and its
-child_run_id is appended to ``children`` (once, in spawn order).
+from the environment). Spawns: a ``runner_on_ok`` or ``runner_on_failed``
+whose result carries a ``tfansible_spawn`` object (the tfansible.harness.spawn
+module's return; also inside looped ``results``, since a looped task's final
+event may be ``runner_on_failed`` while some items were accepted) is recorded
+in ``spawns`` with the task that spawned it. The record keeps
+``{child_run_id, playbook, depth, max_depth, budget}``, ``status`` (``ok``
+when absent; ``failed`` for a rejected spawn), ``message`` (the rejection
+reason, when given) and ``request`` (an accepted spawn's request, when it is
+an object). A record is taken once per child_run_id (the first wins). Only
+the child_run_id of a record with status ``ok`` goes into ``children``. The
+contract is collections/ansible_collections/tfansible/harness/README.md
+("Contract: the tfansible_spawn result").
 
 The lineage never holds secrets on purpose: it records counts, host names, task
 names, and a bounded failure message per failed host. Runner raises any
@@ -46,6 +53,7 @@ EV_DEPTH = "tfansible_depth"
 EV_MAX_DEPTH = "tfansible_max_depth"
 EV_BUDGET = "tfansible_budget"
 SPAWN_KEY = "tfansible_spawn"
+SPAWN_OK = "ok"
 SPAWN_TASK_FIELDS = ("task", "task_uuid", "task_action", "play_uuid", "host")
 MAX_SPAWNS = 1000
 TERMINAL = frozenset(("successful", "failed", "timeout", "canceled", "error"))
@@ -139,17 +147,26 @@ def _spawn(value):
     child = value.get("child_run_id")
     if not isinstance(child, str) or not child:
         return None
-    return {
+    spawn = {
         "child_run_id": child,
         "playbook": _str(value.get("playbook")),
         "depth": _int(value.get("depth")),
         "max_depth": _int(value.get("max_depth")),
         "budget": _int(value.get("budget")),
+        "status": _str(value.get("status")) or SPAWN_OK,
     }
+    message = _str(value.get("message"))
+    if message:
+        spawn["message"] = message
+    request = value.get("request")
+    if isinstance(request, dict):
+        spawn["request"] = dict(request)
+    return spawn
 
 
 def _spawns_from_result(res):
-    """tfansible_spawn of the result itself, then of each looped item."""
+    """tfansible_spawn of the result itself, then of each looped item, from a
+    runner_on_ok or runner_on_failed res."""
     if not isinstance(res, dict):
         return []
     found = [_spawn(res.get(SPAWN_KEY))]
@@ -193,6 +210,8 @@ def _event(runner_config, event_data):
         elif name == "runner_on_ok":
             _record_spawns(run, data)
         elif name in ("runner_on_failed", "runner_on_unreachable"):
+            if name == "runner_on_failed":
+                _record_spawns(run, data)
             if data.get("ignore_errors"):
                 return
             if len(run["failed_tasks"]) >= MAX_FAILED_TASKS:
@@ -321,7 +340,7 @@ def _lineage(runner_config, ident, status, run):
     spawns = [dict(s) for s in run["spawns"]]
     children = []
     for s in spawns:
-        if s["child_run_id"] not in children:
+        if s.get("status") == SPAWN_OK and s["child_run_id"] not in children:
             children.append(s["child_run_id"])
     return {
         "lineage_version": LINEAGE_VERSION,

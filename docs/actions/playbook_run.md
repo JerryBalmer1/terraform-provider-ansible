@@ -69,6 +69,10 @@ action "ansible_playbook_run" "site" {
     tags     = ["web"]
     timeouts = { idle = "10m", job = "1h" }
 
+    # Spawn limits for runs started with tfansible.harness.spawn (defaults 3 and 10).
+    max_depth = 2
+    budget    = 5
+
     # Write-only: pass ephemeral values (a literal would be stored in the saved plan file).
     ssh_private_key   = ephemeral.ansible_ssh_identity.deploy.private_key_openssh
     become_password   = var.become_password
@@ -104,6 +108,7 @@ resource "terraform_data" "web" {
 
 - `artifacts_dir` (String) Directory that holds run artifacts, one sub-directory per `run_id`. Default: `.terraform/ansible/runs` under Terraform's working directory.
 - `become_password` (String, [Write-only](https://developer.hashicorp.com/terraform/language/resources/ephemeral#write-only-arguments)) Privilege escalation password (write-only). Answers the `BECOME password:` prompt through runner's `env/passwords`. Pass an ephemeral value (ephemeral variable or ephemeral resource output); a literal is stored in the saved plan file.
+- `budget` (Number) The most descendant runs the whole run tree may start: a running total the provider decrements for each child it starts (`0` means no spawns). Passed to every run as the `tfansible_budget` extra variable. Children start after this root run finishes. Unset means `10` (action arguments cannot carry a schema default, so the provider applies it).
 - `check_mode` (Boolean) Run in check mode (`--check`).
 - `connection_password` (String, [Write-only](https://developer.hashicorp.com/terraform/language/resources/ephemeral#write-only-arguments)) SSH connection password (write-only). Answers the `SSH password:` prompt through runner's `env/passwords`. Pass an ephemeral value (ephemeral variable or ephemeral resource output); a literal is stored in the saved plan file.
 - `diff_mode` (Boolean) Show diffs (`--diff`).
@@ -115,6 +120,7 @@ resource "terraform_data" "web" {
 - `host_secrets` (Map of Map of String, [Write-only](https://developer.hashicorp.com/terraform/language/resources/ephemeral#write-only-arguments)) Per-host secret variables (write-only): host name -> variable name -> value, for example `{ web01 = { ansible_password = "...", ansible_become_password = "..." } }`. Rendered as an in-memory `host_vars/<host>/zz-terraform-host-secrets.json` next to the playbook inside the streamed project; never written to `env/`, the controller disk, or the returned artifacts. Values of 4 or more characters are masked in the returned artifacts and messages. Pass ephemeral values (ephemeral variable or ephemeral resource output); a literal is stored in the saved plan file.
 - `inventory` (String) Inventory content (YAML, INI or JSON), written to runner's `inventory/hosts`. Use `ansible_inventory.<name>.rendered`. This is content, not a path. It is stored in the plan, so it must not hold secrets.
 - `limit` (String) Limit the run to hosts matching this pattern (`--limit`).
+- `max_depth` (Number) The deepest a spawned child run may sit in the run tree (this root run is depth 0; `0` means unbounded). Enforced by `tfansible.harness.spawn` and by the provider. Passed to every run as the `tfansible_max_depth` extra variable. Unset means `3` (action arguments cannot carry a schema default, so the provider applies it).
 - `secret_extra_vars` (Dynamic, [Write-only](https://developer.hashicorp.com/terraform/language/resources/ephemeral#write-only-arguments)) Extra variables holding secrets (an object or map; write-only). Sent as a file inside the streamed project directory and passed with `-e @file`; never written to `env/extravars` or the controller disk. Keys must not overlap `extra_vars`. String values of 4 or more characters are masked in the returned artifacts and messages. Pass an ephemeral value (ephemeral variable or ephemeral resource output); a literal is stored in the saved plan file.
 - `skip_tags` (List of String) Skip tasks with these tags (`--skip-tags`).
 - `ssh_private_key` (String, [Write-only](https://developer.hashicorp.com/terraform/language/resources/ephemeral#write-only-arguments)) SSH private key in PEM/OpenSSH format (write-only). Written to runner's `env/ssh_key`; runner loads it into an ssh-agent. Pass an ephemeral value (ephemeral variable or ephemeral resource output); a literal is stored in the saved plan file.

@@ -83,11 +83,20 @@ func (e Envelope) Validate() error {
 		if err != nil {
 			errs = append(errs, err)
 		} else if sp, ok := p.(*SpawnPayload); ok {
-			if sp.ChildRunID == e.RunID {
-				bad("spawn child_run_id equals the spawning run_id")
-			}
-			if sp.MaxDepth > 0 && sp.Depth > sp.MaxDepth {
-				bad("spawn depth %d exceeds max_depth %d", sp.Depth, sp.MaxDepth)
+			// A failed spawn records a rejection (self-spawn, too deep,
+			// budget exhausted): the very conditions checked here are why
+			// it failed, so they are only enforced on other statuses.
+			if e.Status != StatusFailed {
+				if sp.ChildRunID == e.RunID {
+					bad("spawn child_run_id equals the spawning run_id")
+				}
+				if sp.MaxDepth > 0 && sp.Depth > sp.MaxDepth {
+					bad("spawn depth %d exceeds max_depth %d", sp.Depth, sp.MaxDepth)
+				}
+				// The schema allows budget 0 for a rejected spawn only.
+				if sp.Budget < 1 {
+					bad("spawn budget %d is below 1 (only a failed spawn may have budget 0)", sp.Budget)
+				}
 			}
 		} else if rp, ok := p.(*RunPayload); ok {
 			if !rp.Target.Valid() {

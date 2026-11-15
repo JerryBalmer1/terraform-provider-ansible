@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -306,8 +307,10 @@ func TestMapperCancelledMidTask(t *testing.T) {
 
 // spawnEvents synthesizes the job events a run that spawned recs would
 // produce: one play, one task per spawn record (its task_uuid, name and
-// action), and a runner_on_ok whose res carries the record's
-// tfansible_spawn, as tfansible.harness.spawn returns it.
+// action), and the result tfansible.harness.spawn returns for it: a
+// runner_on_ok carrying {..., status ok, request} for an accepted record, a
+// runner_on_failed carrying {failed, msg, tfansible_spawn{..., status
+// failed, message}} (with ignore_errors) for a rejected one.
 func spawnEvents(t *testing.T, recs []lineage.SpawnRecord) []events.Event {
 	t.Helper()
 	counter := 0
@@ -320,6 +323,19 @@ func spawnEvents(t *testing.T, recs []lineage.SpawnRecord) []events.Event {
 		created := time.Date(2026, 11, 5, 2, 44, 17+counter, 0, time.UTC).Format("2006-01-02T15:04:05.999999")
 		return events.Event{Counter: counter, Event: name, Created: created, EventData: b}
 	}
+	record := func(r lineage.SpawnRecord) map[string]any {
+		sp := map[string]any{
+			"child_run_id": r.ChildRunID, "playbook": r.Playbook, "depth": r.Depth, "max_depth": r.MaxDepth, "budget": r.Budget,
+		}
+		if r.Rejected() {
+			sp["status"], sp["message"] = lineage.SpawnStatusFailed, r.Message
+			return map[string]any{"failed": true, "changed": false, "msg": r.Message, events.SpawnResultKey: sp}
+		}
+		sp["status"] = lineage.SpawnStatusOK
+		sp["request"] = map[string]any{"child_run_id": r.ChildRunID, "parent_run_id": "root", "root_run_id": "root",
+			"playbook": r.Playbook, "limit": "", "extra_vars": map[string]any{}, "depth": r.Depth, "max_depth": r.MaxDepth, "budget": r.Budget}
+		return map[string]any{"changed": true, events.SpawnResultKey: sp}
+	}
 	play := recs[0].PlayUUID
 	evs := []events.Event{
 		mk(events.PlaybookOnStart, map[string]any{"playbook": "site.yml"}),
@@ -328,13 +344,52 @@ func spawnEvents(t *testing.T, recs []lineage.SpawnRecord) []events.Event {
 	for _, r := range recs {
 		ctx := map[string]any{"play_uuid": play, "task": r.Task, "task_uuid": r.TaskUUID, "task_action": r.TaskAction}
 		start := map[string]any{"name": r.Task, "uuid": r.TaskUUID}
-		ok := map[string]any{"host": r.Host, "res": map[string]any{"changed": true, events.SpawnResultKey: r.Payload()}}
-		for k, v := range ctx {
-			start[k], ok[k] = v, v
+		res := map[string]any{"host": r.Host, "res": record(r)}
+		name := events.RunnerOnOK
+		if r.Rejected() {
+			name = events.RunnerOnFailed
+			res["ignore_errors"] = true
 		}
-		evs = append(evs, mk(events.PlaybookOnTaskStart, start), mk(events.RunnerOnOK, ok))
+		for k, v := range ctx {
+			start[k], res[k] = v, v
+		}
+		evs = append(evs, mk(events.PlaybookOnTaskStart, start), mk(name, res))
 	}
 	return append(evs, mk(events.PlaybookOnStats, map[string]any{"ok": map[string]int{"h1": len(recs)}}))
+}
+
+// loopedSpawnEvents is one looped spawn task holding every record as an
+// item. Ansible ends a loop with runner_on_failed when any item failed, so
+// the accepted items arrive in a failed event too.
+func loopedSpawnEvents(t *testing.T, recs []lineage.SpawnRecord) []events.Event {
+	t.Helper()
+	items := make([]any, 0, len(recs))
+	failed := false
+	for _, r := range recs {
+		sp := map[string]any{
+			"child_run_id": r.ChildRunID, "playbook": r.Playbook, "depth": r.Depth, "max_depth": r.MaxDepth, "budget": r.Budget,
+			"status": lineage.SpawnStatusOK,
+		}
+		item := map[string]any{"changed": true, events.SpawnResultKey: sp}
+		if r.Rejected() {
+			sp["status"], sp["message"] = lineage.SpawnStatusFailed, r.Message
+			item = map[string]any{"failed": true, "msg": r.Message, events.SpawnResultKey: sp}
+			failed = true
+		}
+		items = append(items, item)
+	}
+	name := events.RunnerOnOK
+	if failed {
+		name = events.RunnerOnFailed
+	}
+	ctx := `"play_uuid":"p1","task_uuid":"loop","task":"spawn loop","task_action":"tfansible.harness.spawn"`
+	res, _ := json.Marshal(map[string]any{"failed": failed, "results": items})
+	return []events.Event{
+		{Counter: 1, Event: events.PlaybookOnStart, EventData: json.RawMessage(`{"playbook":"site.yml"}`)},
+		{Counter: 2, Event: events.PlaybookOnPlayStart, EventData: json.RawMessage(`{"play_uuid":"p1","name":"all","pattern":"all"}`)},
+		{Counter: 3, Event: events.PlaybookOnTaskStart, EventData: json.RawMessage(`{` + ctx + `,"name":"spawn loop"}`)},
+		{Counter: 4, Event: name, EventData: json.RawMessage(`{` + ctx + `,"host":"h1","res":` + string(res) + `}`)},
+	}
 }
 
 type spawnKey struct {
@@ -342,40 +397,28 @@ type spawnKey struct {
 	Status          event.Status
 }
 
-func spawnNodes(root *sdklineage.Node) map[string]spawnKey {
-	out := map[string]spawnKey{}
+// spawnNodes lists the spawn nodes of a tree in walk order.
+func spawnNodes(root *sdklineage.Node) []spawnKey {
+	var out []spawnKey
 	_ = root.Walk(func(n *sdklineage.Node, _ int, _ []*sdklineage.Node) error {
 		if n.Kind == event.KindSpawn {
-			out[n.ID] = spawnKey{n.ID, n.Name, n.RunID, n.Status}
+			out = append(out, spawnKey{n.ID, n.Name, n.RunID, n.Status})
 		}
 		return nil
 	})
 	return out
 }
 
-// TestLiveSpawnsMatchRunTree builds the live tree (job events -> Mapper ->
-// sdk/lineage.Build) and the after-the-fact tree (lineage.json ->
-// lineage.ReadTree -> RunTree.Node) from the same fixture and checks that
-// every spawn has the same node id, name, run id and status in both, that
-// the live spawn hangs under its spawning task, and that its payload equals
-// SpawnRecord.Payload.
-func TestLiveSpawnsMatchRunTree(t *testing.T) {
-	tree, extras, err := lineage.ReadTree(filepath.Join("..", "..", "lineage", "testdata", "tree", "spawned"), "root")
-	if err != nil {
-		t.Fatal(err)
-	}
-	recs := extras["root"].Spawns
-	if len(recs) < 2 {
-		t.Fatalf("fixture has %d spawn records", len(recs))
-	}
-	after := tree.Node(extras)
-
+// mapSpawnRun maps evs for the root run of the spawned fixture, checks every
+// envelope against Validate and the JSON Schema, and returns them.
+func mapSpawnRun(t *testing.T, evs []events.Event) []event.Envelope {
+	t.Helper()
 	m := events.NewMapper(events.RunInfo{RunID: "root", RootRunID: "root", Run: event.RunPayload{
 		Playbook: "site.yml", Target: event.TargetContainer, MaxDepth: 3, Budget: 4,
 	}})
 	m.SpawnNodeID = lineage.SpawnNodeID
 	var envs []event.Envelope
-	for _, ev := range spawnEvents(t, recs) {
+	for _, ev := range evs {
 		got, err := m.Event(ev)
 		if err != nil {
 			t.Fatal(err)
@@ -387,15 +430,49 @@ func TestLiveSpawnsMatchRunTree(t *testing.T) {
 		t.Fatal(err)
 	}
 	envs = append(envs, tail...)
+	if m.Dropped != 0 {
+		t.Fatalf("mapper dropped %d spawn records", m.Dropped)
+	}
 	s := envelopeSchema(t)
 	for _, e := range envs {
 		checkEnvelope(t, s, e)
 	}
+	return envs
+}
+
+// lastSpawnEnvelope is the highest-seq envelope for node id.
+func lastSpawnEnvelope(t *testing.T, envs []event.Envelope, id string) event.Envelope {
+	t.Helper()
+	var env *event.Envelope
+	for i := range envs {
+		if envs[i].NodeID == id && (env == nil || envs[i].Seq > env.Seq) {
+			env = &envs[i]
+		}
+	}
+	if env == nil {
+		t.Fatalf("no envelope for %s", id)
+	}
+	return *env
+}
+
+// matchSpawnTrees checks that the live tree (envs -> sdk/lineage.Build) and
+// the after-the-fact tree (ReadTree -> RunTree.Node over artifactsRoot) list
+// the same spawn nodes in the same order (id, name, run id, status), that
+// every record of the root run has one, hung under its task live and under
+// the run after the fact, and that its latest envelope's payload equals
+// SpawnRecord.Payload.
+func matchSpawnTrees(t *testing.T, artifactsRoot string, envs []event.Envelope, underTask bool) {
+	t.Helper()
+	tree, extras, err := lineage.ReadTree(artifactsRoot, "root")
+	if err != nil {
+		t.Fatal(err)
+	}
+	recs := extras["root"].Spawns
+	after := tree.Node(extras)
 	live, err := sdklineage.Build(envs)
 	if err != nil {
 		t.Fatal(err)
 	}
-
 	liveSpawns, afterSpawns := spawnNodes(live), spawnNodes(after)
 	if len(liveSpawns) != len(recs) || !reflect.DeepEqual(liveSpawns, afterSpawns) {
 		t.Fatalf("spawn nodes differ:\nlive  %v\nafter %v", liveSpawns, afterSpawns)
@@ -406,22 +483,17 @@ func TestLiveSpawnsMatchRunTree(t *testing.T) {
 			t.Fatalf("id formulas differ: %q", id)
 		}
 		path := live.Path(id)
-		if len(path) < 2 || path[len(path)-2].Kind != event.KindTask || path[len(path)-2].ID != r.TaskUUID {
+		if len(path) < 2 || path[len(path)-2].Kind != event.KindTask || (underTask && path[len(path)-2].ID != r.TaskUUID) {
 			t.Fatalf("live spawn %s is not under task %s: %v", id, r.TaskUUID, path)
 		}
-		if p := after.Path(id); len(p) < 2 || p[len(p)-2].Kind != event.KindRun || p[len(p)-2].ID != "root" {
+		ap := after.Path(id)
+		if len(ap) < 2 || ap[len(ap)-2].Kind != event.KindRun || ap[len(ap)-2].ID != "root" {
 			t.Fatalf("after-the-fact spawn %s is not under run root", id)
 		}
-		var env *event.Envelope
-		for i := range envs {
-			if envs[i].NodeID == id {
-				env = &envs[i]
-			}
+		if n := ap[len(ap)-1]; r.Rejected() && len(n.Children) != 0 {
+			t.Fatalf("rejected spawn %s has a child run", id)
 		}
-		if env == nil {
-			t.Fatalf("no envelope for %s", id)
-		}
-		got, err := env.Spawn()
+		got, err := lastSpawnEnvelope(t, envs, id).Spawn()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -429,6 +501,101 @@ func TestLiveSpawnsMatchRunTree(t *testing.T) {
 			t.Fatalf("payload %+v, want %+v", got, r.Payload())
 		}
 	}
+}
+
+// spawnedFixture is internal/lineage/testdata/tree/spawned: root spawned a
+// and lost (accepted) and had a self-spawn, a too-deep spawn and a
+// budget-exhausted spawn rejected.
+var spawnedFixture = filepath.Join("..", "..", "lineage", "testdata", "tree", "spawned")
+
+// TestLiveSpawnsMatchRunTree builds the live tree (job events -> Mapper ->
+// sdk/lineage.Build) and the after-the-fact tree (lineage.json ->
+// lineage.ReadTree -> RunTree.Node) from the same fixture and checks that
+// both list the same spawns, rejected ones included, in the same order with
+// the same node id, name, run id and status; that the live spawn hangs under
+// its spawning task; and that its payload (message included) equals
+// SpawnRecord.Payload.
+func TestLiveSpawnsMatchRunTree(t *testing.T) {
+	_, extras, err := lineage.ReadTree(spawnedFixture, "root")
+	if err != nil {
+		t.Fatal(err)
+	}
+	recs := extras["root"].Spawns
+	var rejected int
+	for _, r := range recs {
+		if r.Rejected() {
+			rejected++
+		}
+	}
+	if len(recs) < 5 || rejected < 3 {
+		t.Fatalf("fixture has %d spawn records, %d rejected", len(recs), rejected)
+	}
+
+	t.Run("task per spawn", func(t *testing.T) {
+		matchSpawnTrees(t, spawnedFixture, mapSpawnRun(t, spawnEvents(t, recs)), true)
+	})
+	t.Run("looped, final event runner_on_failed", func(t *testing.T) {
+		matchSpawnTrees(t, spawnedFixture, mapSpawnRun(t, loopedSpawnEvents(t, recs)), false)
+	})
+}
+
+// TestLiveSpawnsMatchRunTreeAfterRejection: the spawn executor rejects an
+// accepted spawn after the run finished. It sets the record to failed in
+// lineage.json, drops the child from children, and appends a failed spawn
+// envelope with the same node_id (and parent_id) at a higher seq to the run's
+// events.jsonl. Both trees still match.
+func TestLiveSpawnsMatchRunTreeAfterRejection(t *testing.T) {
+	_, extras, err := lineage.ReadTree(spawnedFixture, "root")
+	if err != nil {
+		t.Fatal(err)
+	}
+	recs := extras["root"].Spawns
+	envs := mapSpawnRun(t, spawnEvents(t, recs))
+
+	// The amended lineage: "a" rejected after the fact, and no run a.
+	const msg = "rejected: budget exhausted (root run root has no budget left)"
+	raw, err := os.ReadFile(filepath.Join(spawnedFixture, "root", lineage.FileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	var amended lineage.SpawnRecord
+	for i, sp := range doc["spawns"].([]any) {
+		if m := sp.(map[string]any); m["child_run_id"] == "a" {
+			m["status"], m["message"] = lineage.SpawnStatusFailed, msg
+			amended = recs[i]
+			amended.Status, amended.Message = lineage.SpawnStatusFailed, msg
+		}
+	}
+	doc["children"] = []string{"lost"}
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "root"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := json.Marshal(doc)
+	if err := os.WriteFile(filepath.Join(root, "root", lineage.FileName), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// The appended envelope.
+	id := lineage.SpawnNodeID("root", "a")
+	e := lastSpawnEnvelope(t, envs, id)
+	last := envs[len(envs)-1]
+	e.Seq = last.Seq + 1
+	e.ID = "root:" + strconv.FormatInt(e.Seq, 10)
+	e.Status = event.StatusFailed
+	e.Timestamp = last.Timestamp.Add(time.Second)
+	e.StartedAt, e.EndedAt = &e.Timestamp, &e.Timestamp
+	if err := e.SetPayload(amended.Payload()); err != nil {
+		t.Fatal(err)
+	}
+	checkEnvelope(t, envelopeSchema(t), e)
+	envs = append(envs, e)
+
+	matchSpawnTrees(t, root, envs, true)
 }
 
 // TestMapperSpawnResults covers the result shapes the plugin accepts (looped
@@ -495,6 +662,92 @@ func TestMapperSpawnResults(t *testing.T) {
 	}
 	if m.Dropped != 6 { // c3, r1, c4 on each of the two hosts
 		t.Fatalf("dropped %d, want 6", m.Dropped)
+	}
+	if _, err := sdklineage.Build(envs); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestMapperRejectedSpawns: a looped spawn task ending runner_on_failed
+// still reports its host as failed, emits the accepted item as an ok spawn
+// and each rejected item as a failed spawn with its message, and drops a
+// record that cannot validate even as a failed spawn.
+func TestMapperRejectedSpawns(t *testing.T) {
+	rec := func(id, pb string, depth, budget int, status, msg string) map[string]any {
+		sp := map[string]any{"child_run_id": id, "playbook": pb, "depth": depth, "max_depth": 2, "budget": budget, "status": status}
+		if msg != "" {
+			sp["message"] = msg
+		}
+		return map[string]any{events.SpawnResultKey: sp}
+	}
+	res, _ := json.Marshal(map[string]any{"failed": true, "msg": "One or more items failed", "results": []any{
+		rec("c1", "c1.yml", 1, 2, "ok", ""),
+		rec("r1", "again.yml", 1, 2, "failed", "rejected: child_run_id 'r1' equals this run's tfansible_run_id"),
+		rec("c2", "c2.yml", 3, 2, "failed", "rejected: child depth 3 exceeds tfansible_max_depth 2"),
+		rec("c3", "c3.yml", 1, 0, "failed", "rejected: budget exhausted (tfansible_budget 0)"),
+		rec("c4", "", 1, 0, "failed", "rejected: budget exhausted (tfansible_budget 0)"), // no playbook: dropped
+		rec("c5", "c5.yml", 1, -1, "failed", "rejected: nonsense"),                       // negative budget: dropped
+	}})
+	ctx := `"play_uuid":"p1","task_uuid":"t1","task":"spawn","task_action":"tfansible.harness.spawn"`
+	evs := []events.Event{
+		{Counter: 1, Event: events.PlaybookOnPlayStart, EventData: json.RawMessage(`{"play_uuid":"p1","name":"all","pattern":"all"}`)},
+		{Counter: 2, Event: events.PlaybookOnTaskStart, EventData: json.RawMessage(`{` + ctx + `,"name":"spawn"}`)},
+		{Counter: 3, Event: events.RunnerOnFailed, EventData: json.RawMessage(`{` + ctx + `,"host":"h1","res":` + string(res) + `}`)},
+	}
+	m := events.NewMapper(rootInfo("r1"))
+	m.Msg = func(json.RawMessage) string { return "boom" }
+	var envs []event.Envelope
+	for _, ev := range evs {
+		got, err := m.Event(ev)
+		if err != nil {
+			t.Fatal(err)
+		}
+		envs = append(envs, got...)
+	}
+	tail, err := m.Finish(event.StatusFailed, nil, time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	envs = append(envs, tail...)
+	s := envelopeSchema(t)
+	var spawns []string
+	var task *event.TaskPayload
+	for _, e := range envs {
+		checkEnvelope(t, s, e)
+		switch e.Kind {
+		case event.KindSpawn:
+			p, err := e.Spawn()
+			if err != nil {
+				t.Fatal(err)
+			}
+			spawns = append(spawns, e.NodeID+":"+string(e.Status)+":"+p.Message)
+		case event.KindTask:
+			if e.Status.Terminal() {
+				p, err := e.Task()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if e.Status != event.StatusFailed {
+					t.Fatalf("task status %s", e.Status)
+				}
+				task = &p
+			}
+		}
+	}
+	want := []string{
+		"r1/spawn/c1:ok:",
+		"r1/spawn/r1:failed:rejected: child_run_id 'r1' equals this run's tfansible_run_id",
+		"r1/spawn/c2:failed:rejected: child depth 3 exceeds tfansible_max_depth 2",
+		"r1/spawn/c3:failed:rejected: budget exhausted (tfansible_budget 0)",
+	}
+	if !slices.Equal(spawns, want) {
+		t.Fatalf("spawns\n got %q\nwant %q", spawns, want)
+	}
+	if m.Dropped != 2 {
+		t.Fatalf("dropped %d, want 2", m.Dropped)
+	}
+	if task == nil || len(task.Hosts) != 1 || task.Hosts[0].Status != event.StatusFailed || task.Hosts[0].Msg != "boom" {
+		t.Fatalf("task hosts %+v", task)
 	}
 	if _, err := sdklineage.Build(envs); err != nil {
 		t.Fatal(err)

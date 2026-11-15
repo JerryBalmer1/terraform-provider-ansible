@@ -5,10 +5,10 @@ GO ?= go
 GOLANGCI_LINT ?= $(GO) run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0
 # testacc: the go test -run pattern; narrow it to run one test (make testacc RUN=TestAccFoo).
 RUN ?= TestAcc
-# eeimage: the tag for the test EE image.
+# eeimage, harness: the tag for the test EE image.
 EE_IMAGE_TAG ?= tfansible-test-ee:dev
 
-.PHONY: build install test testacc docs skill lint fmt sdk eeimage
+.PHONY: build install test testacc docs skill lint fmt sdk eeimage harness
 
 # Compile every package, then build the provider binary into the repo root
 # (only the root package: tools/genskill is a main package too).
@@ -42,6 +42,19 @@ sdk:
 # Opt-in; pass the tag to testacc through ANSIBLE_E2E_IMAGE.
 eeimage:
 	docker build -f internal/lineage/plugin/testee/Containerfile --build-context harness=collections/ansible_collections/tfansible/harness -t $(EE_IMAGE_TAG) internal/lineage
+
+# Unit tests and the smoke playbook for the tfansible.harness collection, inside the test EE image
+# (build it with eeimage). The collection is mounted read-only; ansible-test is not run (it needs
+# network). pwd -W gives Docker Desktop a C:/ path under Git Bash, and MSYS_NO_PATHCONV=1 keeps
+# the container paths intact there.
+HARNESS_DIR := $(shell pwd -W 2>/dev/null || pwd)/collections/ansible_collections/tfansible/harness
+HARNESS_RUN = MSYS_NO_PATHCONV=1 docker run --rm -e PYTHONDONTWRITEBYTECODE=1 \
+	-v "$(HARNESS_DIR):/c/ansible_collections/tfansible/harness:ro" -w /tmp
+harness:
+	$(HARNESS_RUN) -e PYTHONPATH=/c --entrypoint python $(EE_IMAGE_TAG) \
+		-m unittest -v ansible_collections.tfansible.harness.tests.unit.plugins.action.test_spawn
+	$(HARNESS_RUN) -e ANSIBLE_COLLECTIONS_PATH=/c --entrypoint ansible-playbook $(EE_IMAGE_TAG) \
+		/c/ansible_collections/tfansible/harness/tests/smoke/spawn.yml
 
 # Regenerate docs/ from the schema, examples/ and templates/ (never edit generated pages by hand),
 # validate them, then render the agent skill .claude/skills/ansible-provider/SKILL.md from docs/.

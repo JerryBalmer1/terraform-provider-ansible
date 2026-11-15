@@ -49,8 +49,9 @@ func TestTreeNode(t *testing.T) {
 			want:  "run:root(cancelled)[spawn:root/spawn/gone(pending)[run:gone(pending)]]",
 			count: map[event.Kind]int{event.KindRun: 2, event.KindSpawn: 1}},
 		{dir: "spawned", root: "root",
-			want:  "run:root(ok)[spawn:root/spawn/a(ok)[run:a(running)] spawn:root/spawn/lost(ok)[run:lost(pending)]]",
-			count: map[event.Kind]int{event.KindRun: 3, event.KindSpawn: 2}},
+			want: "run:root(ok)[spawn:root/spawn/a(ok)[run:a(running)] spawn:root/spawn/root(failed) " +
+				"spawn:root/spawn/lost(ok)[run:lost(pending)] spawn:root/spawn/deep(failed) spawn:root/spawn/broke(failed)]",
+			count: map[event.Kind]int{event.KindRun: 3, event.KindSpawn: 5}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.dir+"/"+tt.root, func(t *testing.T) {

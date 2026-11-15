@@ -83,7 +83,13 @@ type SpawnPayload struct {
 	// Depth is the child's depth (parent depth + 1).
 	Depth    int `json:"depth" jsonschema:"minimum=1"`
 	MaxDepth int `json:"max_depth,omitempty" jsonschema:"minimum=0"`
-	Budget   int `json:"budget" jsonschema:"minimum=1"`
+	// Budget is the tfansible_budget the spawn was checked against. It is
+	// at least 1 unless the spawn failed (a budget rejection records 0);
+	// Envelope.Validate enforces that, the schema only the minimum 0.
+	Budget int `json:"budget" jsonschema:"minimum=0"`
+	// Message is "rejected: <reason>" on a spawn with status failed (the
+	// spawn was rejected and no child run started); empty otherwise.
+	Message string `json:"message,omitempty"`
 }
 
 // Kind implementations.

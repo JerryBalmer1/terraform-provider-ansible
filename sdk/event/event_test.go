@@ -241,6 +241,14 @@ func TestValidateRejects(t *testing.T) {
 			e.NodeID = "sp1"
 			_ = e.SetPayload(event.SpawnPayload{ChildRunID: "c1", Playbook: "c.yml", Depth: 3, MaxDepth: 2, Budget: 1})
 		}, "exceeds max_depth"},
+		{"ok spawn with budget 0", func(e *event.Envelope) {
+			e.NodeID, e.Status = "sp1", event.StatusOK
+			_ = e.SetPayload(event.SpawnPayload{ChildRunID: "c1", Playbook: "c.yml", Depth: 1, Budget: 0})
+		}, "budget 0 is below 1"},
+		{"pending spawn of itself", func(e *event.Envelope) {
+			e.NodeID, e.Status = "sp1", event.StatusPending
+			_ = e.SetPayload(event.SpawnPayload{ChildRunID: "r1", Playbook: "c.yml", Depth: 1, Budget: 1})
+		}, "equals the spawning run_id"},
 		{"bad host status", func(e *event.Envelope) {
 			e.NodeID = "t1"
 			_ = e.SetPayload(event.TaskPayload{Name: "t", Action: "a", Hosts: []event.HostResult{{Host: "h", Status: "meh"}}})
@@ -275,5 +283,37 @@ func TestEnums(t *testing.T) {
 	}
 	if event.NewPayload("nope") != nil {
 		t.Error("NewPayload(unknown)")
+	}
+}
+
+// A failed spawn records a rejection, so the conditions that caused it
+// (self-spawn, too deep, budget exhausted) are allowed on it.
+func TestValidateRejectedSpawn(t *testing.T) {
+	cases := []struct {
+		name string
+		p    event.SpawnPayload
+	}{
+		{"self-spawn", event.SpawnPayload{ChildRunID: "r1", Playbook: "c.yml", Depth: 1, Budget: 1,
+			Message: "rejected: child_run_id 'r1' equals this run's tfansible_run_id"}},
+		{"too deep", event.SpawnPayload{ChildRunID: "c1", Playbook: "c.yml", Depth: 3, MaxDepth: 2, Budget: 1,
+			Message: "rejected: child depth 3 exceeds tfansible_max_depth 2"}},
+		{"budget exhausted", event.SpawnPayload{ChildRunID: "c1", Playbook: "c.yml", Depth: 1, MaxDepth: 3, Budget: 0,
+			Message: "rejected: budget exhausted (tfansible_budget 0)"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			e := validRun()
+			e.NodeID, e.ParentID, e.Status = "r1/spawn/"+c.p.ChildRunID, "t1", event.StatusFailed
+			if err := e.SetPayload(c.p); err != nil {
+				t.Fatal(err)
+			}
+			if err := e.Validate(); err != nil {
+				t.Fatalf("rejected spawn: %v", err)
+			}
+			got, err := e.Spawn()
+			if err != nil || got != c.p {
+				t.Fatalf("Spawn() = %+v, %v; want %+v", got, err, c.p)
+			}
+		})
 	}
 }
