@@ -88,3 +88,10 @@ Breaking:
 - `extra_vars` or `secret_extra_vars` keys starting with `tfansible_` are rejected at validation.
 - A run whose playbook calls `spawn` now starts child runs after it finishes; before, the spawn failed as not implemented.
 - `Envelope.Validate` rejects a `schema_version` other than 1.0.0 and 1.1.0; before, any 1.x was accepted.
+
+Gated tests and SSH targets.
+
+- `Invoke-Build Gated` runs the opt-in test sets for real, each switchable with `-Gate` (`Exec`, `Runner`, `EEBuild`, `E2E`, `Content`, `Drift`, `SSH`; default: all but `SSH`): `ANSIBLE_EXEC_DOCKER_TEST` (container cancel, idle and job timeout), `ANSIBLE_RUNNER_DOCKER_TEST` (real-runner stream), `ANSIBLE_EE_BUILD` (rendered EE build with the Galaxy install check), `ANSIBLE_ACC_E2E` (`TestAccEndToEndBuildRunReadBack`), `CONTENT_NETWORK` (Galaxy fetch), `ANSIBLE_BUILDER_DRIFT` (ansible-builder drift) and `ANSIBLE_ACC_SSH`. A gate that skips fails the task.
+- CI: the `acceptance` job sets the same gates. It builds the runner capture image first and fails on any skipped gated test.
+- New opt-in acceptance test `TestAccSSHTargetsE2E` (`ANSIBLE_ACC_SSH=1`, needs `ANSIBLE_E2E_IMAGE`): builds an sshd target image, starts two targets on a shared network, runs a playbook over SSH from the container target, then checks per-host results, `events.jsonl` against `schema/` and that no key material reached the artifacts. It removes every container, network and image it creates and fails if any is left.
+- The provider description no longer claims list resources (none are registered) and names what is not supported yet: ad-hoc commands, the `receptor` target, AWX or Automation Controller, and Docker Compose and Swarm targets. New `examples/README.md`: one line per example folder, quickstart first.
