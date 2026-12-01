@@ -1,0 +1,24 @@
+---
+- name: SSH targets
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Reach the target over SSH
+      ansible.builtin.ping:
+
+    - name: Leave a marker only this host can have
+      ansible.builtin.copy:
+        content: "{{ inventory_hostname }}\n"
+        dest: /tmp/tfpa-ssh-e2e-marker
+
+    - name: Run as the login user
+      ansible.builtin.command: id -un
+      changed_when: false
+
+    - name: Say hello
+      ansible.builtin.debug:
+        msg: "Hello from {{ inventory_hostname }}"
+
+    - name: Publish
+      ansible.builtin.set_stats:
+        data: { answer: 42 }
