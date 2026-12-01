@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="https://capsule-render.vercel.app/api?type=waving&color=0:EE0000,100:1A1A1A&height=220&section=header&text=terraform-provider-ansible&fontSize=48&fontColor=FFFFFF&fontAlignY=38&desc=Execution%20environments%20%C2%B7%20Galaxy%20%C2%B7%20Inventory%20%C2%B7%20Playbook%20runs%2C%20over%20the%20Docker%20Engine%20API&descSize=18&descAlignY=58&animation=fadeIn" alt="terraform-provider-ansible" width="100%" />
+</p>
+
 # terraform-provider-ansible
 
 A Terraform provider that runs Ansible the way AWX does: through [`ansible-runner`](https://ansible.readthedocs.io/projects/runner/) inside an **execution environment** (EE) container. Playbook runs are Terraform **actions**. Inventory, content and EE definitions are resources and data sources. Secrets come in through ephemeral resources and write-only arguments, so they never reach state or the plan.
