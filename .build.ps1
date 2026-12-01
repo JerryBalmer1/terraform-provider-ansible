@@ -2,7 +2,7 @@
 # GNUmakefile targets build, lint, test, docs and testacc. Adapted from terraform-provider-gns3.
 # Tasks: Build, Lint, Test (-Run) (default: all three), Sdk (vet, lint, tests and schema drift
 # for the sdk/ module; Lint and Test depend on it), Docs, Install, Validate, TestAcc (-Run,
-# -E2EImage), EEImage (-EEImageTag), Harness (-EEImageTag).
+# -E2EImage), EEImage (-EEImageTag), Harness (-EEImageTag), Gated (-Gate, -E2EImage).
 # InvokeBuild must already be installed (Install-Module InvokeBuild -Scope CurrentUser); this
 # script never installs anything when it is loaded.
 [CmdletBinding()]
@@ -23,7 +23,15 @@ param(
 
     # EEImage: the tag for the test EE image built from internal/lineage/plugin/testee/Containerfile.
     [string]
-    $EEImageTag = 'tfansible-test-ee:dev'
+    $EEImageTag = 'tfansible-test-ee:dev',
+
+    # Gated: which opt-in test sets to run. Exec (ANSIBLE_EXEC_DOCKER_TEST), Runner
+    # (ANSIBLE_RUNNER_DOCKER_TEST), EEBuild (ANSIBLE_EE_BUILD), E2E (ANSIBLE_ACC_E2E, TF_ACC),
+    # Content (CONTENT_NETWORK), Drift (ANSIBLE_BUILDER_DRIFT) and SSH (ANSIBLE_ACC_SSH, which also
+    # needs an EE image: -E2EImage, else -EEImageTag). SSH is opt-in: not in the default list.
+    [ValidateSet('Exec', 'Runner', 'EEBuild', 'E2E', 'Content', 'Drift', 'SSH')]
+    [string[]]
+    $Gate = @('Exec', 'Runner', 'EEBuild', 'E2E', 'Content', 'Drift')
 )
 
 # Same pin as the GNUmakefile and CI.
@@ -232,6 +240,54 @@ task TestAcc {
             if ($null -eq $savedImage) { Remove-Item Env:ANSIBLE_E2E_IMAGE -ErrorAction SilentlyContinue } else { $env:ANSIBLE_E2E_IMAGE = $savedImage }
         }
     }
+}
+
+# The env-gated tests, each one switchable with -Gate (default: all but SSH). They need Docker; EEBuild,
+# E2E, Drift, Content and SSH also need network access. Every gate runs even when an earlier one
+# fails, then the task throws with the list of failed gates. A gate that skips counts as failed:
+# with its variable set, a skipped test means the gate did not run. Opt-in: not part of the default
+# task. CI sets the same variables in the ee and acceptance jobs.
+task Gated {
+    $image = if ($E2EImage) { $E2EImage } else { $EEImageTag }
+    $gates = [ordered]@{
+        Exec    = @{ Env = @{ ANSIBLE_EXEC_DOCKER_TEST = '1' }; Pkg = './internal/exec/container/'; Run = '' }
+        Runner  = @{ Env = @{ ANSIBLE_RUNNER_DOCKER_TEST = '1' }; Pkg = './internal/runner/stream/'; Run = 'Docker' }
+        EEBuild = @{ Env = @{ ANSIBLE_EE_BUILD = '1' }; Pkg = './internal/provider/'; Run = 'TestExecutionEnvironmentDockerBuild' }
+        E2E     = @{ Env = @{ ANSIBLE_ACC_E2E = '1'; TF_ACC = '1' }; Pkg = './internal/provider/'; Run = 'TestAccEndToEndBuildRunReadBack' }
+        Content = @{ Env = @{ CONTENT_NETWORK = '1' }; Pkg = './internal/content/'; Run = 'TestNetwork' }
+        Drift   = @{ Env = @{ ANSIBLE_BUILDER_DRIFT = '1' }; Pkg = './internal/builder/'; Run = 'TestDrift' }
+        SSH     = @{ Env = @{ ANSIBLE_ACC_SSH = '1'; ANSIBLE_E2E_IMAGE = $image }; Pkg = './internal/provider/'; Run = 'TestAccSSHTargetsE2E' }
+    }
+    $failed = @()
+    Use-Terraform {
+        foreach ($name in $gates.Keys | Where-Object { $Gate -contains $_ }) {
+            $g = $gates[$name]
+            Write-Host "== gate $name ($(($g.Env.Keys | Sort-Object) -join ', '))" -ForegroundColor Cyan
+            $saved = @{}
+            foreach ($k in $g.Env.Keys) {
+                $saved[$k] = [Environment]::GetEnvironmentVariable($k)
+                [Environment]::SetEnvironmentVariable($k, $g.Env[$k])
+            }
+            try {
+                $goArgs = @('test', $g.Pkg, '-count=1', '-v', '-timeout', '60m')
+                if ($g.Run) { $goArgs += @('-run', $g.Run) }
+                & go @goArgs 2>&1 | Tee-Object -Variable teed | Out-Host
+                $rc = $LASTEXITCODE
+                $skipped = @($teed | Where-Object { "$_" -match '^\s*--- SKIP' })
+                if ($rc -ne 0) {
+                    $failed += "$name (exit $rc)"
+                }
+                elseif ($skipped) {
+                    $failed += "$name (skipped: $((($skipped | ForEach-Object { "$_".Trim() }) -join '; ')))"
+                }
+            }
+            finally {
+                foreach ($k in $saved.Keys) { [Environment]::SetEnvironmentVariable($k, $saved[$k]) }
+            }
+        }
+    }
+    if ($failed) { throw "gated tests failed: $($failed -join ', ')" }
+    Write-Host "gated tests pass: $($Gate -join ', ')." -ForegroundColor Green
 }
 
 # Builds the test EE image for TestAccPlaybookRunE2EContainer from
