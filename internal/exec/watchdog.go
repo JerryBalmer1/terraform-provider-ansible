@@ -7,12 +7,31 @@ import (
 	"time"
 )
 
+// clock is the watchdog's time source. Production uses realClock; tests inject a fake so
+// timeouts fire on a chosen tick instead of after a real sleep.
+type clock interface {
+	Now() time.Time
+	// NewTicker returns a channel of ticks and a function that stops it.
+	NewTicker(d time.Duration) (<-chan time.Time, func())
+}
+
+type realClock struct{}
+
+func (realClock) Now() time.Time { return time.Now() }
+
+func (realClock) NewTicker(d time.Duration) (<-chan time.Time, func()) {
+	t := time.NewTicker(d)
+	return t.C, t.Stop
+}
+
 // Watchdog enforces RunOpts.IdleTimeout and RunOpts.JobTimeout for a target.
 // Wrap the worker's stdout with Writer so every write counts as activity;
 // Expired is closed (and Err set) when a timeout fires. Stop releases the
 // timers. Targets kill the worker when Expired fires.
 type Watchdog struct {
 	idle, job time.Duration
+	clk       clock
+	start     time.Time
 	last      atomic.Int64
 	expired   chan struct{}
 	once      sync.Once
@@ -23,31 +42,41 @@ type Watchdog struct {
 
 // NewWatchdog starts a watchdog. Zero durations disable that timeout.
 func NewWatchdog(idle, job time.Duration) *Watchdog {
-	w := &Watchdog{idle: idle, job: job, expired: make(chan struct{}), stop: make(chan struct{})}
-	w.last.Store(time.Now().UnixNano())
+	return newWatchdog(idle, job, realClock{})
+}
+
+func newWatchdog(idle, job time.Duration, clk clock) *Watchdog {
+	w := &Watchdog{idle: idle, job: job, clk: clk, expired: make(chan struct{}), stop: make(chan struct{})}
+	w.start = clk.Now()
+	w.last.Store(w.start.UnixNano())
 	if idle > 0 || job > 0 {
-		go w.loop()
+		ticks, stopTicker := clk.NewTicker(tickInterval(idle, job))
+		go w.loop(ticks, stopTicker)
 	}
 	return w
 }
 
-func (w *Watchdog) loop() {
-	start := time.Now()
+// tickInterval is how often the loop checks the timeouts: a quarter of the shortest enabled
+// timeout, at most one second and at least 10ms.
+func tickInterval(idle, job time.Duration) time.Duration {
 	tick := time.Second
-	if w.idle > 0 && w.idle/4 < tick {
-		tick = max(w.idle/4, 10*time.Millisecond)
+	if idle > 0 && idle/4 < tick {
+		tick = max(idle/4, 10*time.Millisecond)
 	}
-	if w.job > 0 && w.job/4 < tick {
-		tick = max(w.job/4, 10*time.Millisecond)
+	if job > 0 && job/4 < tick {
+		tick = max(job/4, 10*time.Millisecond)
 	}
-	t := time.NewTicker(tick)
-	defer t.Stop()
+	return tick
+}
+
+func (w *Watchdog) loop(ticks <-chan time.Time, stopTicker func()) {
+	defer stopTicker()
 	for {
 		select {
 		case <-w.stop:
 			return
-		case now := <-t.C:
-			if w.job > 0 && now.Sub(start) >= w.job {
+		case now := <-ticks:
+			if w.job > 0 && now.Sub(w.start) >= w.job {
 				w.fire(&TimeoutError{Kind: TimeoutJob, After: w.job})
 				return
 			}
@@ -67,7 +96,7 @@ func (w *Watchdog) fire(err *TimeoutError) {
 }
 
 // Touch records activity.
-func (w *Watchdog) Touch() { w.last.Store(time.Now().UnixNano()) }
+func (w *Watchdog) Touch() { w.last.Store(w.clk.Now().UnixNano()) }
 
 // Expired is closed when a timeout fires.
 func (w *Watchdog) Expired() <-chan struct{} { return w.expired }

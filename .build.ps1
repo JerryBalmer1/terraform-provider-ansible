@@ -2,7 +2,9 @@
 # GNUmakefile targets build, lint, test, docs and testacc. Adapted from terraform-provider-gns3.
 # Tasks: Build, Lint, Test (-Run) (default: all three), Sdk (vet, lint, tests and schema drift
 # for the sdk/ module; Lint and Test depend on it), Docs, Install, Validate, TestAcc (-Run,
-# -E2EImage), EEImage (-EEImageTag), Harness (-EEImageTag), Gated (-Gate, -E2EImage).
+# -E2EImage), EEImage (-EEImageTag), Harness (-EEImageTag), Gated (-Gate, -E2EImage), Mutation
+# (-Package, -MinEfficacy, -MutationTimeoutMinutes, -StaleMinutes), Containers (-StaleMinutes) and
+# Sweep (-StaleMinutes) for leaked test containers, ScriptTest (Pester tests of tools/sweep).
 # InvokeBuild must already be installed (Install-Module InvokeBuild -Scope CurrentUser); this
 # script never installs anything when it is loaded.
 [CmdletBinding()]
@@ -31,11 +33,38 @@ param(
     # needs an EE image: -E2EImage, else -EEImageTag). SSH is opt-in: not in the default list.
     [ValidateSet('Exec', 'Runner', 'EEBuild', 'E2E', 'Content', 'Drift', 'SSH')]
     [string[]]
-    $Gate = @('Exec', 'Runner', 'EEBuild', 'E2E', 'Content', 'Drift')
+    $Gate = @('Exec', 'Runner', 'EEBuild', 'E2E', 'Content', 'Drift'),
+
+    # Mutation: the package paths gremlins mutates, each relative to the repo root (a path covers
+    # its subpackages).
+    [string[]]
+    $Package = @('./internal/exec', './internal/runner/events'),
+
+    # Mutation: the least test efficacy, in percent (killed / (killed + lived)), every package must
+    # reach.
+    [double]
+    $MinEfficacy = 70,
+
+    # Mutation: the hard limit, in minutes, for each baseline test run and each gremlins run.
+    [int]
+    $MutationTimeoutMinutes = 20,
+
+    # Mutation, Containers, Sweep: test worker containers (worker label, root run id exec-test-* or
+    # cancel-test-*) created more than this many minutes ago count as leaked. Keep it above
+    # -MutationTimeoutMinutes so a parallel run's live containers are safe. Sweep with 0 removes
+    # every test container.
+    [double]
+    $StaleMinutes = 30
 )
 
 # Same pin as the GNUmakefile and CI.
 $GolangciLint = 'github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0'
+
+# Test-container sweep functions (Remove-TestContainers, Get-TestContainer, ...).
+. (Join-Path $PSScriptRoot 'tools' 'sweep' 'Sweep.ps1')
+
+# Mutation testing, run through go run so nothing is installed.
+$Gremlins = 'github.com/go-gremlins/gremlins/cmd/gremlins@v0.7.0'
 
 # Jerry's Terraform install, used when $env:TERRAFORM_EXE is unset. Windows only: on Linux the
 # lookup goes straight to PATH.
@@ -290,6 +319,159 @@ task Gated {
     Write-Host "gated tests pass: $($Gate -join ', ')." -ForegroundColor Green
 }
 
+# Runs a native command with a hard timeout, output captured to $LogPath. A timeout kills the whole
+# process tree (go run starts gremlins as a child) and counts as a failure. Returns Exit, TimedOut.
+function Invoke-Timed {
+    param([string]$File, [string[]]$ArgumentList, [int]$TimeoutMinutes, [string]$LogPath)
+    $errPath = "$LogPath.err"
+    $p = Start-Process -FilePath $File -ArgumentList $ArgumentList -NoNewWindow -PassThru `
+        -RedirectStandardOutput $LogPath -RedirectStandardError $errPath
+    $null = $p.Handle   # keep the handle so ExitCode is readable after exit
+    $timedOut = -not $p.WaitForExit($TimeoutMinutes * 60 * 1000)
+    if ($timedOut) {
+        if ($IsWindows) { & taskkill /PID $p.Id /T /F *> $null } else { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
+        $p.WaitForExit()
+    }
+    foreach ($f in $LogPath, $errPath) { if (Test-Path -LiteralPath $f) { Get-Content -LiteralPath $f | Out-Host } }
+    [pscustomobject]@{ Exit = $(if ($timedOut) { -1 } else { $p.ExitCode }); TimedOut = $timedOut }
+}
+
+# Mutation testing with gremlins (2 workers) over each -Package. Per package: first a baseline
+# `go test` with the Exec and Runner Docker gates set (needs a reachable Docker engine). If the
+# baseline is green, gremlins runs gated, so container.go is covered. If it is red, gremlins would
+# die at its own coverage step, so the package is mutated ungated instead and the Docker-backed
+# code shows up as "not covered" (a loud warning says so). Each command has a hard -TimeoutMinutes
+# limit; a timeout is a failure. When gremlins exits non-zero its own output is printed above the
+# failure line, and a missing result file names its cause. Efficacy is killed / (killed + lived),
+# as gremlins reports it. Every package is mutated even when an earlier one falls short, the
+# survivors are listed. Before the first package the task removes test worker containers
+# (tfansible.root_run_id exec-test-* or cancel-test-*) older than -StaleMinutes, and after each
+# package (in a finally, so also on failure or timeout) it removes those created since the task
+# started or older than -StaleMinutes, and prints them; a sweep failure fails the task with its
+# reason. The task throws when any package is under -MinEfficacy (default 70)
+# or has no covered mutant. Slow: minutes per package. Opt-in: not part of the default task.
+task Mutation {
+    docker version --format '{{.Server.Version}}' *> $null
+    $dockerUp = ($LASTEXITCODE -eq 0)
+    if (-not $dockerUp) {
+        Write-Warning 'docker version failed: every package is mutated ungated, Docker-backed code is not covered.'
+    }
+    $outDir = Join-Path ([IO.Path]::GetTempPath()) "gremlins-$PID"
+    New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+    $gateEnv = @{ ANSIBLE_EXEC_DOCKER_TEST = '1'; ANSIBLE_RUNNER_DOCKER_TEST = '1' }
+    $saved = @{}
+    foreach ($k in $gateEnv.Keys) { $saved[$k] = [Environment]::GetEnvironmentVariable($k) }
+    function Set-Gates([bool]$On) {
+        foreach ($k in $gateEnv.Keys) { [Environment]::SetEnvironmentVariable($k, $(if ($On) { $gateEnv[$k] } else { $null })) }
+    }
+    # Worker containers the mutated tests leave behind when gremlins kills a test mid-run: see
+    # tools/sweep/Sweep.ps1. Containers from a run that died are removed first (older than
+    # -StaleMinutes, so a parallel run's live containers stay), then the IDs are snapshotted; each
+    # package's sweep removes the matches that are not in the snapshot or are stale. A sweep that
+    # cannot look (docker or its output failed) fails the task; it never reports clean.
+    $containersBefore = @()
+    if ($dockerUp) {
+        Remove-TestContainers -Before $null -MaxAgeMinutes $StaleMinutes
+        $containersBefore = @(Get-TestContainer | ForEach-Object Id)
+    }
+    else { Write-Warning 'sweep skipped: docker is not reachable.' }
+    # Lists, not arrays: Use-Terraform runs the body in a child scope, where += would only change a copy.
+    $rows = [System.Collections.Generic.List[object]]::new()
+    $failed = [System.Collections.Generic.List[string]]::new()
+    try {
+        Use-Terraform {
+            foreach ($pkg in $Package) {
+                try {
+                    $slug = ($pkg -replace '[^A-Za-z0-9]+', '-').Trim('-')
+                    $json = Join-Path $outDir "$slug.json"
+                    $gated = $false
+                    if ($dockerUp) {
+                        Write-Host "== baseline $pkg (gates set)" -ForegroundColor Cyan
+                        Set-Gates $true
+                        $base = Invoke-Timed -File 'go' -ArgumentList @('test', "$pkg/...", '-count=1') -TimeoutMinutes $MutationTimeoutMinutes -LogPath (Join-Path $outDir "$slug-baseline.log")
+                        if ($base.Exit -eq 0) {
+                            $gated = $true
+                        }
+                        else {
+                            $why = if ($base.TimedOut) { "timed out after $MutationTimeoutMinutes min" } else { "exit $($base.Exit)" }
+                            Write-Warning "gated baseline for $pkg failed ($why); gremlins would abort at its coverage step. Mutating $pkg UNGATED: Docker-backed code is reported as not covered."
+                        }
+                    }
+                    Set-Gates $gated
+                    Write-Host "== mutation $pkg (workers 2, min efficacy $MinEfficacy%, $(if ($gated) { 'gated' } else { 'ungated' }), timeout $MutationTimeoutMinutes min)" -ForegroundColor Cyan
+                    $g = Invoke-Timed -File 'go' -ArgumentList @('run', $Gremlins, 'unleash', $pkg, '--workers', '2', '-o', $json) -TimeoutMinutes $MutationTimeoutMinutes -LogPath (Join-Path $outDir "$slug-gremlins.log")
+                    if ($g.TimedOut) {
+                        $failed.Add("$pkg (gremlins timed out after $MutationTimeoutMinutes min)")
+                        continue
+                    }
+                    if ($g.Exit -ne 0) {
+                        $failed.Add("$pkg (gremlins exit $($g.Exit); its output is above and in $outDir\$slug-gremlins.log)")
+                        continue
+                    }
+                    if (-not (Test-Path -LiteralPath $json -PathType Leaf)) {
+                        $failed.Add("$pkg (gremlins exited 0 but wrote no result file; it prints no result for a package without mutants)")
+                        continue
+                    }
+                    $r = Get-Content -LiteralPath $json -Raw | ConvertFrom-Json
+                    $survivors = @($r.files | ForEach-Object { $f = $_.file_name; $_.mutations | Where-Object status -eq 'LIVED' | ForEach-Object { "$f`:$($_.line):$($_.column) $($_.type)" } })
+                    $rows.Add([pscustomobject]@{
+                        Package = $pkg; Mode = $(if ($gated) { 'gated' } else { 'ungated' }); Killed = $r.mutants_killed; Lived = $r.mutants_lived
+                        NotCovered = $r.mutants_not_covered; Efficacy = [math]::Round($r.test_efficacy, 2)
+                    })
+                    foreach ($s in $survivors) { Write-Host "  survivor: $s" -ForegroundColor Yellow }
+                    if (($r.mutants_killed + $r.mutants_lived) -eq 0) {
+                        $failed.Add("$pkg (no covered mutant)")
+                    }
+                    elseif ($r.test_efficacy -lt $MinEfficacy) {
+                        $failed.Add("$pkg ($([math]::Round($r.test_efficacy, 2))% < $MinEfficacy%)")
+                    }
+                }
+                finally {
+                    if ($dockerUp) {
+                        try { Remove-TestContainers -Before $containersBefore -MaxAgeMinutes $StaleMinutes }
+                        catch { $failed.Add("sweep after $pkg could not finish: $($_.Exception.Message)") }
+                    }
+                }
+            }
+        }
+    }
+    finally {
+        foreach ($k in $saved.Keys) { [Environment]::SetEnvironmentVariable($k, $saved[$k]) }
+    }
+    $rows | Format-Table -AutoSize | Out-Host
+    Write-Host "gremlins result files: $outDir"
+    if ($failed.Count) { throw "mutation efficacy gate failed: $($failed -join ', ')" }
+    Write-Host "mutation efficacy is at least $MinEfficacy% for: $($Package -join ', ')." -ForegroundColor Green
+}
+
+# Lists the test worker containers (worker label, any root run id) with their root run id, age and
+# whether Sweep would remove them (older than -StaleMinutes). Fails if docker or its output fails.
+task Containers {
+    $now = [DateTimeOffset]::UtcNow
+    $all = @(Get-TestContainer)
+    $stale = @(Select-SweepTarget -Container $all -AgeOnly -Now $now -MaxAgeMinutes $StaleMinutes | ForEach-Object Id)
+    if (-not $all) { Write-Host 'containers: no worker containers.'; return }
+    $all | ForEach-Object {
+        [pscustomobject]@{
+            Id = $_.Id.Substring(0, 12); RootRunId = $_.Root
+            AgeMinutes = [math]::Round(($now - $_.Created).TotalMinutes, 1)
+            TestContainer = [bool]($_.Root -match $SweepRootPattern)
+            Sweep = $stale -contains $_.Id
+        }
+    } | Format-Table -AutoSize | Out-Host
+}
+
+# Removes test worker containers (root run id exec-test-* or cancel-test-*) older than -StaleMinutes
+# (-StaleMinutes 0 removes all). Never touches other containers. Fails if it could not look.
+task Sweep {
+    Remove-TestContainers -Before $null -MaxAgeMinutes $StaleMinutes
+}
+
+# Pester 5 tests of tools/sweep/Sweep.ps1; they need no Docker.
+task ScriptTest {
+    Invoke-Native pwsh '-NoProfile', '-File', (Join-Path $PSScriptRoot 'tools' 'sweep' 'run-tests.ps1')
+}
+
 # Builds the test EE image for TestAccPlaybookRunE2EContainer from
 # internal/lineage/plugin/testee/Containerfile, with internal/lineage as the build context and the
 # tfansible.harness collection as the BuildKit named context `harness` (outside internal/lineage;
@@ -318,4 +500,4 @@ task Harness {
     Write-Host "tfansible.harness: unit tests and smoke playbook pass in $EEImageTag." -ForegroundColor Green
 }
 
-task . Build, Lint, Test
+task . Build, Lint, Test, ScriptTest

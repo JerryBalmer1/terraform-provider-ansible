@@ -34,7 +34,8 @@ import (
 // Opt-in: ANSIBLE_ACC_SSH=1. Needs Docker, network access (the ubuntu:24.04 base image and apt)
 // and ANSIBLE_E2E_IMAGE, an EE image with an ssh client (Invoke-Build EEImage builds one). Every
 // container, the network and the target image carry the label below; they are removed on exit and
-// the test fails if any is left.
+// the test fails if any is left. A run that was killed before its cleanups ran leaves them behind,
+// so the test first removes anything an earlier run left (removeSSHLeftovers).
 func TestAccSSHTargetsE2E(t *testing.T) {
 	if os.Getenv("ANSIBLE_ACC_SSH") == "" {
 		t.Skip("set ANSIBLE_ACC_SSH=1 (and ANSIBLE_E2E_IMAGE) to run a playbook over SSH against two sshd containers")
@@ -46,13 +47,13 @@ func TestAccSSHTargetsE2E(t *testing.T) {
 	if _, err := exec.LookPath("docker"); err != nil {
 		t.Fatalf("docker CLI not found: %v", err)
 	}
+	removeSSHLeftovers(t)
 
 	suffix := randomSuffix(t)
-	const labelKey = "tfpa-acc-ssh"
-	label := labelKey + "=" + suffix
+	label := sshLabelKey + "=" + suffix
 	targetImage := "tfpa-acc-ssh-target:" + suffix
 	network := "tfpa-acc-ssh-" + suffix
-	runID := "acc-ssh-" + suffix
+	runID := sshRunIDPrefix + suffix
 	hosts := []string{"node1", "node2"}
 	containers := map[string]string{} // inventory host -> container name
 	for _, h := range hosts {
@@ -204,6 +205,58 @@ data "ansible_run" "r" {
 	))
 	t.Logf("apply, run and destroy took %s", time.Since(started).Round(time.Second))
 }
+
+// sshLabelKey is the label key every resource of this test carries; the value is the run's suffix.
+const sshLabelKey = "tfpa-acc-ssh"
+
+// sshRunIDPrefix starts the run_id of every run of this test, so its workers can be told apart.
+const sshRunIDPrefix = "acc-ssh-"
+
+// removeSSHLeftovers removes what an earlier, killed run of this test left on the engine, found by
+// label: the sshd containers and the network and target image (label sshLabelKey, any value), and
+// the worker containers whose tfansible.root_run_id starts with sshRunIDPrefix. Containers go first
+// so the network and image are free. It assumes no other run of this test is in flight.
+func removeSSHLeftovers(t *testing.T) {
+	t.Helper()
+	list := func(args ...string) []string {
+		out, err := exec.Command("docker", args...).Output()
+		if err != nil {
+			t.Fatalf("docker %s: %v", strings.Join(args, " "), err)
+		}
+		return strings.Fields(string(out))
+	}
+	remove := func(kind string, args ...string) {
+		if out, err := exec.Command("docker", args...).CombinedOutput(); err != nil {
+			t.Fatalf("removing leftover %s (docker %s): %v\n%s", kind, strings.Join(args, " "), err, tail(out, 2000))
+		}
+		t.Logf("removed leftover %s %s", kind, args[len(args)-1])
+	}
+
+	for _, name := range list("ps", "-a", "--filter", "label="+sshLabelKey, "--format", "{{.Names}}") {
+		remove("container", "rm", "-f", name)
+	}
+	// {{.ID}} then the root run id; a worker without the label prints only its ID.
+	workers := list("ps", "-a", "--filter", "label="+exLabelWorker(), "--format", `{{.ID}} {{.Label "`+exLabelRootRunID()+`"}}`)
+	for i := 0; i+1 < len(workers); i += 2 {
+		if strings.HasPrefix(workers[i+1], sshRunIDPrefix) {
+			remove("worker container", "rm", "-f", workers[i])
+		}
+	}
+	for _, name := range list("network", "ls", "--filter", "label="+sshLabelKey, "--format", "{{.Name}}") {
+		remove("network", "network", "rm", name)
+	}
+	seen := map[string]bool{}
+	for _, id := range list("image", "ls", "--filter", "label="+sshLabelKey, "--format", "{{.ID}}") {
+		if !seen[id] {
+			seen[id] = true
+			remove("image", "image", "rm", "-f", id)
+		}
+	}
+}
+
+// exLabelWorker is the label every container-target worker carries (internal/exec/container.Label,
+// not imported here to keep this file's imports as they are).
+func exLabelWorker() string { return "io.github.jerrybalmer1.terraform-provider-ansible.worker" }
 
 // exLabelRootRunID is the label every worker container carries (internal/exec.LabelRootRunID; that
 // package shares its name with os/exec, which this file uses).

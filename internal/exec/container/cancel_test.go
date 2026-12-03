@@ -93,7 +93,7 @@ func TestCancelEmptyRootIsNoop(t *testing.T) {
 // root run id from a second Target value.
 func TestDockerCancel(t *testing.T) {
 	needDocker(t)
-	root := "cancel-test-" + time.Now().Format("150405.000000")
+	root := testRunID(t)
 	pr, pw := io.Pipe()
 	defer pw.Close()
 	done := make(chan error, 1)
@@ -101,12 +101,12 @@ func TestDockerCancel(t *testing.T) {
 		_, err := (&Target{}).Run(context.Background(), pr, &bytes.Buffer{}, exec.RunOpts{
 			Image:  testImage(),
 			Args:   []string{"sleep", "60"},
-			Labels: exec.Lineage{RunID: root, RootRunID: root}.Labels(),
+			Labels: runLabels(root),
 		})
 		done <- err
 	}()
 	deadline := time.Now().Add(30 * time.Second)
-	for len(workerContainers(t)) == 0 {
+	for len(workerContainers(t, root)) == 0 {
 		if time.Now().After(deadline) {
 			t.Fatal("worker container never appeared")
 		}
@@ -125,5 +125,5 @@ func TestDockerCancel(t *testing.T) {
 	if err := tgt.Cancel(context.Background(), root); err != nil {
 		t.Fatalf("second Cancel: %v", err)
 	}
-	assertNoLeftovers(t)
+	assertNoLeftovers(t, root)
 }
