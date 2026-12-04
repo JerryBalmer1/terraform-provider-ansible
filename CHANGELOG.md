@@ -2,7 +2,7 @@
 
 Maintained by hand. GoReleaser does not generate release notes (`changelog.disable: true`).
 
-## Unreleased
+## 0.1.0 - 2026-12-04
 
 First build pass.
 
@@ -111,7 +111,7 @@ Test gaps from the grading run.
 - `go.work.sum` holds the checksums a build adds, so a build leaves the working tree clean.
 - `.build.ps1`: the `Mutation` task's container sweep (`tools/sweep/Sweep.ps1`) removes test worker containers older than `-StaleMinutes` (default 30) before it starts, so a leak from a run that died no longer protects itself through the start snapshot. It fails the task with the reason when `docker` or its output fails, instead of reporting "no leftover test containers". New tasks `Containers` (list test worker containers with age and whether `Sweep` would remove them), `Sweep` (remove them; `-StaleMinutes 0` removes all) and `ScriptTest` (Pester tests of the sweep, no Docker; part of the default task).
 
-## Migration notes (Unreleased)
+## Migration notes (0.1.0)
 
 One note per breaking entry that needs a config or workflow change. Each shows before and after.
 
