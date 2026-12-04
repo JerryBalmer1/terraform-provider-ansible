@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // fakeDocker is a minimal Docker Engine API served over HTTP, so the container target runs
@@ -41,6 +42,9 @@ type fakeDocker struct {
 	stderr       string // written to the worker's stderr before the exit
 	echoStdin    bool   // copy stdin to stdout until stdin ends, then exit
 	hold         bool   // keep running until killed or stopped
+	// attachGap pauses the attach handler right after it sends the 101 reply, the way a busy
+	// CI runner can delay that goroutine between the reply and its next statement.
+	attachGap time.Duration
 }
 
 type fakeCall struct {
@@ -411,11 +415,14 @@ func (f *fakeDocker) attach(w http.ResponseWriter, ctr *fakeContainer) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	_, _ = rw.WriteString("HTTP/1.1 101 UPGRADED\r\nContent-Type: application/vnd.docker.raw-stream\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n")
-	_ = rw.Flush()
+	// Publish the connection before the 101 reply: the client may start the container the moment
+	// it has the reply, and runWorker must then find the connection to write to and close.
 	f.mu.Lock()
 	ctr.attached = conn
 	f.mu.Unlock()
+	_, _ = rw.WriteString("HTTP/1.1 101 UPGRADED\r\nContent-Type: application/vnd.docker.raw-stream\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n")
+	_ = rw.Flush()
+	time.Sleep(f.attachGap)
 	// Ownership of rw's buffered reader matters when the client already sent stdin.
 	go f.readStdin(ctr, rw.Reader)
 }

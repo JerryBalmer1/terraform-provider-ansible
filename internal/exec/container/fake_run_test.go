@@ -492,3 +492,26 @@ func TestCancelDuringRunStopsTheWorker(t *testing.T) {
 		t.Fatalf("second Cancel: %v", err)
 	}
 }
+
+// TestRunWorkerSeesAttachedConnWhenAttachHandlerIsSlow: the worker writes to, and closes, the
+// connection the client attached. The client may start the container the moment it has the 101
+// reply, so the connection must be known before that reply is sent. Without that, a slow attach
+// goroutine leaves the worker with no connection: nothing is echoed and the output never ends.
+func TestRunWorkerSeesAttachedConnWhenAttachHandlerIsSlow(t *testing.T) {
+	f := newFakeDocker(t)
+	f.images["registry.example/ee:1"] = true
+	f.echoStdin = true
+	f.attachGap = 300 * time.Millisecond
+	var out bytes.Buffer
+	code, err := (&Target{}).Run(context.Background(), strings.NewReader("ping\n"), &out, exec.RunOpts{
+		Image:      "registry.example/ee:1",
+		EngineHost: f.host(),
+		Labels:     lineageLabels("root-8"),
+	})
+	if err != nil || code != 0 {
+		t.Fatalf("Run = %d, %v", code, err)
+	}
+	if out.String() != "ping\n" {
+		t.Fatalf("stdout = %q, want the stdin echoed back", out.String())
+	}
+}
