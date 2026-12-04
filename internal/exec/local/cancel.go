@@ -47,6 +47,13 @@ func snapshot(rootRunID string) []int {
 	return out
 }
 
+// signalTerm and signalKill send SIGTERM and SIGKILL to a process group.
+// They are variables so cancel_test.go can record and fake the signals.
+var (
+	signalTerm = terminateGroup
+	signalKill = killGroup
+)
+
 // killGrace is how long a worker gets between SIGTERM and SIGKILL, both
 // when Run stops it (ctx or timeout) and when Cancel does.
 const killGrace = 10 * time.Second
@@ -67,13 +74,13 @@ func (t *Target) Cancel(ctx context.Context, rootRunID string) error {
 	}
 	var errs []error
 	for _, pgid := range pgids {
-		if err := terminateGroup(pgid); err != nil {
+		if err := signalTerm(pgid); err != nil {
 			errs = append(errs, err)
 		}
 	}
 	if !waitGone(ctx, rootRunID) {
 		for _, pgid := range snapshot(rootRunID) {
-			if err := killGroup(pgid); err != nil {
+			if err := signalKill(pgid); err != nil {
 				errs = append(errs, err)
 			}
 		}
