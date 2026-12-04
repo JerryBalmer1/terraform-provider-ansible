@@ -22,9 +22,18 @@ func TestWindowsRefuses(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		t.Skip("windows only")
 	}
-	_, err := (&Target{}).Run(context.Background(), strings.NewReader(""), &bytes.Buffer{}, exec.RunOpts{})
-	if !errors.Is(err, exec.ErrUnsupported) {
-		t.Fatalf("got %v", err)
+	code, err := (&Target{}).Run(context.Background(), strings.NewReader(""), &bytes.Buffer{}, exec.RunOpts{})
+	if !errors.Is(err, exec.ErrUnsupported) || code != -1 {
+		t.Fatalf("code=%d err=%v, want -1 and ErrUnsupported", code, err)
+	}
+}
+
+func TestRunnerPath(t *testing.T) {
+	if got := (&Target{}).runner(); got != "ansible-runner" {
+		t.Errorf("default runner = %q, want ansible-runner from PATH", got)
+	}
+	if got := (&Target{RunnerPath: "/opt/venv/bin/ansible-runner"}).runner(); got != "/opt/venv/bin/ansible-runner" {
+		t.Errorf("configured runner = %q", got)
 	}
 }
 
