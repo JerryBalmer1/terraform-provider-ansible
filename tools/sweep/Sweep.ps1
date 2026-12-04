@@ -109,3 +109,12 @@ function Remove-TestContainers {
         Write-Host "sweep: removed $($t.Id.Substring(0, [Math]::Min(12, $t.Id.Length))) ($SweepRootLabel=$($t.Root))"
     }
 }
+
+# The hard limit, in minutes, for one gremlins run: -GremlinsTimeoutMinutes when it is above 0,
+# else the baseline's limit. Throws when neither gives a positive number.
+function Resolve-GremlinsTimeout {
+    param([int]$GremlinsTimeoutMinutes, [int]$BaselineTimeoutMinutes)
+    $t = if ($GremlinsTimeoutMinutes -gt 0) { $GremlinsTimeoutMinutes } else { $BaselineTimeoutMinutes }
+    if ($t -le 0) { throw "mutation timeout must be above 0 minutes (gremlins $GremlinsTimeoutMinutes, baseline $BaselineTimeoutMinutes)." }
+    $t
+}

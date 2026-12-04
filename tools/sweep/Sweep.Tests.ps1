@@ -159,3 +159,18 @@ Describe 'Remove-TestContainers' {
         { Remove-TestContainers -Before @() -Now $script:Now 6>$null } | Should -Throw '*permission denied*'
     }
 }
+
+Describe 'Resolve-GremlinsTimeout' {
+    It 'uses the gremlins limit when it is set' {
+        Resolve-GremlinsTimeout -GremlinsTimeoutMinutes 90 -BaselineTimeoutMinutes 20 | Should -Be 90
+    }
+    It 'falls back to the baseline limit at 0' {
+        Resolve-GremlinsTimeout -GremlinsTimeoutMinutes 0 -BaselineTimeoutMinutes 20 | Should -Be 20
+    }
+    It 'can be lower than the baseline limit' {
+        Resolve-GremlinsTimeout -GremlinsTimeoutMinutes 5 -BaselineTimeoutMinutes 20 | Should -Be 5
+    }
+    It 'throws when both are 0' {
+        { Resolve-GremlinsTimeout -GremlinsTimeoutMinutes 0 -BaselineTimeoutMinutes 0 } | Should -Throw '*above 0*'
+    }
+}
