@@ -3,7 +3,7 @@
 # Tasks: Build, Lint, Test (-Run) (default: all three), Sdk (vet, lint, tests and schema drift
 # for the sdk/ module; Lint and Test depend on it), Docs, Install, Validate, TestAcc (-Run,
 # -E2EImage), EEImage (-EEImageTag), Harness (-EEImageTag), Gated (-Gate, -E2EImage), Mutation
-# (-Package, -MinEfficacy, -MutationTimeoutMinutes, -StaleMinutes), Containers (-StaleMinutes) and
+# (-Package, -MinEfficacy, -MutationTimeoutMinutes, -GremlinsTimeoutMinutes, -StaleMinutes), Containers (-StaleMinutes) and
 # Sweep (-StaleMinutes) for leaked test containers, ScriptTest (Pester tests of tools/sweep).
 # InvokeBuild must already be installed (Install-Module InvokeBuild -Scope CurrentUser); this
 # script never installs anything when it is loaded.
@@ -45,9 +45,15 @@ param(
     [double]
     $MinEfficacy = 70,
 
-    # Mutation: the hard limit, in minutes, for each baseline test run and each gremlins run.
+    # Mutation: the hard limit, in minutes, for each baseline test run.
     [int]
     $MutationTimeoutMinutes = 20,
+
+    # Mutation: the hard limit, in minutes, for each gremlins run. 0 (the default) means the same
+    # as -MutationTimeoutMinutes. A large package needs more than its baseline does.
+    [ValidateRange(0, 100000)]
+    [int]
+    $GremlinsTimeoutMinutes = 0,
 
     # Mutation, Containers, Sweep: test worker containers (worker label, root run id exec-test-* or
     # cancel-test-*) created more than this many minutes ago count as leaked. Keep it above
@@ -340,8 +346,8 @@ function Invoke-Timed {
 # `go test` with the Exec and Runner Docker gates set (needs a reachable Docker engine). If the
 # baseline is green, gremlins runs gated, so container.go is covered. If it is red, gremlins would
 # die at its own coverage step, so the package is mutated ungated instead and the Docker-backed
-# code shows up as "not covered" (a loud warning says so). Each command has a hard -TimeoutMinutes
-# limit; a timeout is a failure. When gremlins exits non-zero its own output is printed above the
+# code shows up as "not covered" (a loud warning says so). Each baseline has a hard -MutationTimeoutMinutes limit and each gremlins run a hard
+# -GremlinsTimeoutMinutes limit (default: the baseline's); a timeout is a failure. When gremlins exits non-zero its own output is printed above the
 # failure line, and a missing result file names its cause. Efficacy is killed / (killed + lived),
 # as gremlins reports it. Every package is mutated even when an earlier one falls short, the
 # survivors are listed. Before the first package the task removes test worker containers
@@ -356,6 +362,7 @@ task Mutation {
     if (-not $dockerUp) {
         Write-Warning 'docker version failed: every package is mutated ungated, Docker-backed code is not covered.'
     }
+    $gremlinsTimeout = Resolve-GremlinsTimeout -GremlinsTimeoutMinutes $GremlinsTimeoutMinutes -BaselineTimeoutMinutes $MutationTimeoutMinutes
     $outDir = Join-Path ([IO.Path]::GetTempPath()) "gremlins-$PID"
     New-Item -ItemType Directory -Force -Path $outDir | Out-Null
     $gateEnv = @{ ANSIBLE_EXEC_DOCKER_TEST = '1'; ANSIBLE_RUNNER_DOCKER_TEST = '1' }
@@ -398,10 +405,10 @@ task Mutation {
                         }
                     }
                     Set-Gates $gated
-                    Write-Host "== mutation $pkg (workers 2, min efficacy $MinEfficacy%, $(if ($gated) { 'gated' } else { 'ungated' }), timeout $MutationTimeoutMinutes min)" -ForegroundColor Cyan
-                    $g = Invoke-Timed -File 'go' -ArgumentList @('run', $Gremlins, 'unleash', $pkg, '--workers', '2', '-o', $json) -TimeoutMinutes $MutationTimeoutMinutes -LogPath (Join-Path $outDir "$slug-gremlins.log")
+                    Write-Host "== mutation $pkg (workers 2, min efficacy $MinEfficacy%, $(if ($gated) { 'gated' } else { 'ungated' }), timeout $gremlinsTimeout min)" -ForegroundColor Cyan
+                    $g = Invoke-Timed -File 'go' -ArgumentList @('run', $Gremlins, 'unleash', $pkg, '--workers', '2', '-o', $json) -TimeoutMinutes $gremlinsTimeout -LogPath (Join-Path $outDir "$slug-gremlins.log")
                     if ($g.TimedOut) {
-                        $failed.Add("$pkg (gremlins timed out after $MutationTimeoutMinutes min)")
+                        $failed.Add("$pkg (gremlins timed out after $gremlinsTimeout min)")
                         continue
                     }
                     if ($g.Exit -ne 0) {
