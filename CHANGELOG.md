@@ -16,6 +16,11 @@ First build pass.
 - `ansible_playbook_run.run_id` is required, so every run is addressable by `data "ansible_run"`. Use a value kept in state (for example `random_id`), not `timestamp()`.
 - No private key is checked in. The runner golden for env/ssh_key was replaced by `TestDockerWorkerSSHKey`, which generates its key at test time.
 
+Breaking:
+
+- `ansible_host` has no secret attributes (`password_wo`, `private_key_wo`, `become_password_wo` and their `_version` arguments are gone); a password in `variables` is no longer a supported place for a secret. A config that sets them fails at plan. See "Migration notes".
+- `ansible_playbook_run.run_id` is required. A config without it fails at plan. See "Migration notes".
+
 Second build pass.
 
 - Renamed the run "ledger" to "lineage" throughout: `internal/lineage`, `lineage.json`, the `ansible_runner_lineage` plugin, `include_lineage_plugin`, and `data "ansible_run"` outputs `lineage`, `lineage_source` (and `ansible_controller_runtime.lineage_plugin`).
@@ -105,3 +110,147 @@ Test gaps from the grading run.
 - `.build.ps1`: new `Mutation` task (`-Package`, `-MinEfficacy`, default 70) runs gremlins v0.7.0 with 2 workers per package and the Docker test gates set, lists survivors, and fails under the efficacy floor.
 - `go.work.sum` holds the checksums a build adds, so a build leaves the working tree clean.
 - `.build.ps1`: the `Mutation` task's container sweep (`tools/sweep/Sweep.ps1`) removes test worker containers older than `-StaleMinutes` (default 30) before it starts, so a leak from a run that died no longer protects itself through the start snapshot. It fails the task with the reason when `docker` or its output fails, instead of reporting "no leftover test containers". New tasks `Containers` (list test worker containers with age and whether `Sweep` would remove them), `Sweep` (remove them; `-StaleMinutes 0` removes all) and `ScriptTest` (Pester tests of the sweep, no Docker; part of the default task).
+
+## Migration notes (Unreleased)
+
+One note per breaking entry that needs a config or workflow change. Each shows before and after.
+
+### `ansible_host` secrets and `run_id`
+
+Before:
+
+```hcl
+resource "ansible_host" "web01" {
+  name        = "web01"
+  password_wo = var.web_password
+}
+
+action "ansible_playbook_run" "site" {
+  config {
+    content   = ansible_content.site.path
+    playbook  = "site.yml"
+    inventory = ansible_inventory.lab.rendered
+  }
+}
+```
+
+After:
+
+```hcl
+resource "ansible_host" "web01" {
+  name = "web01"
+}
+
+resource "random_id" "site_run" {
+  byte_length = 4
+}
+
+action "ansible_playbook_run" "site" {
+  config {
+    content   = ansible_content.site.path
+    playbook  = "site.yml"
+    inventory = ansible_inventory.lab.rendered
+    run_id    = "site-${random_id.site_run.hex}"
+    host_secrets = {
+      web01 = { ansible_password = ephemeral.ansible_vault_string.pw.plaintext }
+    }
+  }
+}
+```
+
+`run_id` must be a value kept in state (`random_id`, not `timestamp()`) so `data "ansible_run"` can read the run on the next plan. `host_secrets` is a write-only argument, so the password never reaches state or the saved plan.
+
+### Ledger to lineage renames
+
+Step by step:
+
+1. In every `ansible_execution_environment`, rename `include_ledger_plugin` to `include_lineage_plugin`.
+2. Rebuild each EE image. An image built with the old `ansible_runner_ledger` plugin (package `ansible-runner-ledger`) writes `ledger.json`, which the provider no longer reads; the new plugin is `ansible_runner_lineage` (package `ansible-runner-lineage`, entry point `terraform_lineage`).
+3. Rename reads of `data "ansible_run"` outputs: `ledger` to `lineage`, `ledger_source` to `lineage_source`.
+4. Rename `ansible_controller_runtime.ledger_plugin` to `lineage_plugin`.
+5. Runs recorded before the upgrade have `ledger.json` and are not readable; run again.
+
+Before:
+
+```hcl
+resource "ansible_execution_environment" "ee" {
+  include_ledger_plugin = true
+}
+
+output "where" { value = data.ansible_run.site.ledger_source }
+```
+
+After:
+
+```hcl
+resource "ansible_execution_environment" "ee" {
+  include_lineage_plugin = true
+}
+
+output "where" { value = data.ansible_run.site.lineage_source }
+```
+
+### `tfansible_` keys in `extra_vars`
+
+Keys starting with `tfansible_` are reserved for the run lineage and are rejected at validation in `extra_vars`, `secret_extra_vars` and the `spawn` action's `extra_vars`.
+
+Before:
+
+```hcl
+extra_vars = {
+  tfansible_region = "eu"
+}
+```
+
+After:
+
+```hcl
+extra_vars = {
+  region = "eu" # any name without the tfansible_ prefix; update the playbook to match
+}
+```
+
+### Playbooks that call `spawn` now start child runs
+
+Before this change a `tfansible.harness.spawn` task failed as not implemented. Now the provider starts each accepted request after the spawning run finishes, within `max_depth` (default 3) and `budget` (default 10) of the root run.
+
+Before (the task failed, so nothing ran):
+
+```yaml
+- tfansible.harness.spawn:
+    child_run_id: canary
+    playbook: canary.yml
+```
+
+After (the child runs; bound it or remove the task if you do not want that):
+
+```hcl
+action "ansible_playbook_run" "site" {
+  config {
+    # ...
+    max_depth = 1 # children may not spawn further
+    budget    = 2 # at most 2 child runs in this tree
+  }
+}
+```
+
+A failed child is an error diagnostic naming its `run_id` and `root_run_id`. `spawn` itself no longer takes `budget`.
+
+### `Envelope.Validate` accepts only 1.0.0 and 1.1.0
+
+For consumers of the `sdk` module and `events.jsonl`. Before, any `1.x` `schema_version` validated; now only `1.0.0` and `1.1.0` do.
+
+Before:
+
+```go
+env.SchemaVersion = "1.2.0"
+err := env.Validate() // nil
+```
+
+After:
+
+```go
+env.SchemaVersion = "1.2.0"
+err := env.Validate() // error: schema_version "1.2.0" is not supported (want one of 1.0.0, 1.1.0)
+// Fix: emit "1.1.0" (current), or upgrade the sdk to a release that lists the new version.
+```

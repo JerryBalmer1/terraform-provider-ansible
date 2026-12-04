@@ -23,6 +23,13 @@ When asked to prepare, cut or get ready for a release. The owner (Jerry) tags. Y
 7. `goreleaser check` (validates the config only).
 8. Run the build-and-verify skill. Stage the files. Stop: Jerry tags.
 
+## Release gates
+
+Both must hold before you hand over for tagging. Check them and report each; if either is not met or cannot be verified, stop and say so.
+
+- A green CI run on `main` (the commit the tag will point at).
+- Mutation efficacy of at least 70%: `Invoke-Build Mutation` (default `-MinEfficacy 70`) passes.
+
 ## Stop and ask when
 
 - The changelog has no `## Unreleased` section, or an entry's category is unclear.
