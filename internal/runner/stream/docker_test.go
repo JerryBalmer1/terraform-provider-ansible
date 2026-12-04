@@ -194,3 +194,30 @@ func TestDockerWorkerSSHKey(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// TestDockerCaptureImageMatchesVersions: the goldens in testdata were captured with the Python
+// packages listed under "pip freeze:" in testdata/VERSIONS, and TestDockerWorkerRoundTrip compares
+// a live worker's event sequence with them. An image built with other package versions can emit
+// events the goldens do not have (cryptography 51 prints a DSA deprecation warning that runner
+// turns into two "verbose" events), so the image must carry exactly the recorded versions.
+func TestDockerCaptureImageMatchesVersions(t *testing.T) {
+	if os.Getenv("ANSIBLE_RUNNER_DOCKER_TEST") != "1" {
+		t.Skip("set ANSIBLE_RUNNER_DOCKER_TEST=1 to run against a real ansible-runner worker")
+	}
+	image := os.Getenv("ANSIBLE_RUNNER_DOCKER_IMAGE")
+	if image == "" {
+		image = "tpa-runner-capture"
+	}
+	_, after, ok := strings.Cut(string(mustRead(t, filepath.Join("..", "testdata", "VERSIONS"))), "\npip freeze:\n")
+	if !ok {
+		t.Fatal(`testdata/VERSIONS has no "pip freeze:" section`)
+	}
+	want := strings.Fields(after)
+	out, err := exec.Command("docker", "run", "--rm", image, "cat", "/pip-freeze.txt").Output()
+	if err != nil {
+		t.Fatalf("read /pip-freeze.txt from %s: %v", image, err)
+	}
+	if got := strings.Fields(string(out)); strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("%s has different Python packages than the goldens were captured with:\n got %v\nwant %v", image, got, want)
+	}
+}

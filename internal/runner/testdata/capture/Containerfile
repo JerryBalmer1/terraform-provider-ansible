@@ -1,11 +1,19 @@
-# Throwaway image used only to capture the golden streams in ../ .
+# Throwaway image used only to capture the golden streams in ../ and to run the opt-in
+# TestDockerWorker* tests against a real worker.
 # Build (from this directory):
 #   docker build -t tpa-runner-capture -f Containerfile .
-# The base image digest and resolved package versions are recorded in
-# ../VERSIONS by capture.sh.
-FROM registry.access.redhat.com/ubi9/python-312:latest
+# The base image digest and resolved package versions are recorded in ../VERSIONS by capture.sh.
+#
+# Both are pinned to what the goldens were captured with: the base image by digest, every Python
+# package through constraints.txt (the pip freeze from ../VERSIONS). Unpinned, a fresh build picks
+# up newer transitive packages; cryptography 51 warns about DSA when ansible-core imports it, and
+# runner turns those two stderr lines into extra "verbose" events, so the event sequence no longer
+# matches the goldens. To move to newer versions, re-capture the goldens and refresh VERSIONS and
+# constraints.txt together (TestDockerCaptureImageMatchesVersions checks they agree).
+FROM registry.access.redhat.com/ubi9/python-312@sha256:19e1e927138b40454858f297884c2c4e2f13f5ba95b3f55faea174d3cbb57067
 USER 0
-RUN pip install --no-cache-dir ansible-core==2.21.6 ansible-runner==2.4.3 \
+COPY constraints.txt /tmp/constraints.txt
+RUN pip install --no-cache-dir -c /tmp/constraints.txt ansible-core==2.21.6 ansible-runner==2.4.3 \
  && pip freeze > /pip-freeze.txt \
  && mkdir -p /runner && chown 1001:0 /runner && chmod 0775 /runner
 USER 1001
