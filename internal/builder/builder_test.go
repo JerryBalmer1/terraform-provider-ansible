@@ -167,6 +167,55 @@ func TestRoundTrip(t *testing.T) {
 	}
 }
 
+// driftOwnershipTrap is the first thing every script run by driftDocker does.
+// The container runs as root, so everything it writes under /work/out is
+// owned by uid 0, and ansible-builder 3.2.0 writes some files (for example
+// _build/exclude-collections.txt and _build/keyring.gpg) with mode 0600. On
+// Linux the test user can then neither open them nor remove them when
+// t.TempDir cleans up ("permission denied"). On Windows and macOS Docker
+// Desktop maps ownership and mode, so this never showed up there. The trap
+// hands /work/out to the invoking user and makes it readable, also when the
+// script fails half way.
+const driftOwnershipTrap = `trap '[ -d /work/out ] && [ -n "$HOST_UID" ] && chown -R "$HOST_UID:$HOST_GID" /work/out; [ -d /work/out ] && chmod -R u+rwX,go+rX /work/out; true' EXIT
+`
+
+// driftDocker returns the docker run of script (a path under /work) in the drift
+// image with work mounted at /work and the invoking user's ids for the trap.
+func driftDocker(work, script string) *exec.Cmd {
+	args := []string{"run", "--rm", "-v", work + ":/work"}
+	if uid := os.Getuid(); uid >= 0 { // -1 on Windows
+		args = append(args, "-e", "HOST_UID="+strconv.Itoa(uid), "-e", "HOST_GID="+strconv.Itoa(os.Getgid()))
+	}
+	return exec.Command("docker", append(args, driftImage, "sh", script)...)
+}
+
+// TestDriftOutputUsable stands in for ansible-builder's file modes: a root
+// container writes a 0600 file and a 0700 directory under /work/out, and the
+// test user must be able to read them and have t.TempDir remove them. It fails
+// on Linux without driftOwnershipTrap. Same gate as TestDrift.
+func TestDriftOutputUsable(t *testing.T) {
+	if os.Getenv("ANSIBLE_BUILDER_DRIFT") == "" {
+		t.Skip("set ANSIBLE_BUILDER_DRIFT=1 to run the drift container")
+	}
+	work := t.TempDir()
+	script := driftOwnershipTrap + `umask 077
+mkdir -p /work/out/c/_build/sub
+echo secret > /work/out/c/_build/exclude-collections.txt
+echo key > /work/out/c/_build/sub/keyring.gpg
+`
+	if err := os.WriteFile(filepath.Join(work, "run.sh"), []byte(script), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := driftDocker(work, "/work/run.sh").CombinedOutput(); err != nil {
+		t.Fatalf("docker run: %v\n%s", err, out)
+	}
+	for _, f := range []string{"exclude-collections.txt", "sub/keyring.gpg"} {
+		if _, err := os.ReadFile(filepath.Join(work, "out", "c", "_build", filepath.FromSlash(f))); err != nil {
+			t.Errorf("%v", err)
+		}
+	}
+}
+
 // TestDrift runs the real ansible-builder 3.2.0 `create` in a container on
 // every golden definition (as written, and as re-marshalled by MarshalYAML)
 // and diffs the result against the Go render. Opt-in: ANSIBLE_BUILDER_DRIFT=1
@@ -208,11 +257,10 @@ for d in /work/cases/*/; do
   ansible-builder create -v0 -f .roundtrip.yml -c "/work/out/$c/roundtrip" --output-filename Containerfile $args
 done
 `
-	if err := os.WriteFile(filepath.Join(work, "run.sh"), []byte(script), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(work, "run.sh"), []byte(driftOwnershipTrap+script), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command("docker", "run", "--rm", "-v", work+":/work", driftImage, "sh", "/work/run.sh")
-	out, err := cmd.CombinedOutput()
+	out, err := driftDocker(work, "/work/run.sh").CombinedOutput()
 	t.Logf("docker output:\n%s", out)
 	if err != nil {
 		t.Fatalf("docker run: %v", err)
