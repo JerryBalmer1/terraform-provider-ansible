@@ -1,8 +1,13 @@
 default: build
 
 GO ?= go
+# The one place the golangci-lint version is set. CI (.github/workflows/ci.yml) and .build.ps1 read
+# this line, so keep it as `GOLANGCI_LINT_VERSION := vX.Y.Z` on one line. It must run on the Go
+# version in go.mod: v2.13.0 and later need Go 1.26, v2.12.x needs 1.25.0
+# (https://proxy.golang.org/github.com/golangci/golangci-lint/v2/@v/v2.12.2.mod).
+GOLANGCI_LINT_VERSION := v2.12.2
 # Pinned via go run so whatever golangci-lint is on PATH cannot disagree with CI.
-GOLANGCI_LINT ?= $(GO) run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0
+GOLANGCI_LINT ?= $(GO) run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)
 # test, testacc: the go test -run pattern (make test RUN=TestFoo, make testacc RUN=TestAccFoo).
 # Empty by default: test runs every test, testacc falls back to TestAcc.
 RUN ?=
@@ -35,7 +40,7 @@ testacc:
 # The root module's ./... does not reach into sdk/. lint and test depend on it.
 sdk:
 	$(GO) -C sdk vet ./...
-	$(GO) -C sdk run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0 run --config ../.golangci.yml ./...
+	$(GO) -C sdk run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION) run --config ../.golangci.yml ./...
 	$(GO) -C sdk test ./... -count=1
 	$(GO) -C sdk test ./internal/schemagen -run TestSchemaDrift -count=1 -v
 

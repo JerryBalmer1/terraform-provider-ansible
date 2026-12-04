@@ -57,8 +57,8 @@ param(
     $StaleMinutes = 30
 )
 
-# Same pin as the GNUmakefile and CI.
-$GolangciLint = 'github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0'
+# The version is read from GOLANGCI_LINT_VERSION in the GNUmakefile, the one place CI and make read too.
+$GolangciLint = 'github.com/golangci/golangci-lint/v2/cmd/golangci-lint@' + (Select-String -Path (Join-Path $PSScriptRoot 'GNUmakefile') -Pattern '^GOLANGCI_LINT_VERSION\s*:=\s*(\S+)').Matches[0].Groups[1].Value
 
 # Test-container sweep functions (Remove-TestContainers, Get-TestContainer, ...).
 . (Join-Path $PSScriptRoot 'tools' 'sweep' 'Sweep.ps1')
