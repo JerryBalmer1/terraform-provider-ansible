@@ -4,6 +4,7 @@
 # container and spawn tests run. The same job sets the opt-in gates (ANSIBLE_ACC_E2E, ANSIBLE_ACC_SSH,
 # ANSIBLE_EXEC_DOCKER_TEST, ANSIBLE_RUNNER_DOCKER_TEST, ANSIBLE_EE_BUILD, CONTENT_NETWORK,
 # ANSIBLE_BUILDER_DRIFT), the same ones `Invoke-Build Gated` runs.
+# The podman job repeats the Exec and Runner gates against Podman's socket (measurement only).
 name: CI
 
 on:
@@ -214,3 +215,89 @@ jobs:
             echo "a gated test skipped"
             exit 1
           fi
+
+  # Lane G (docs/research/00-synthesis.md; experiment 04 is not written yet): runs the Exec and Runner
+  # gates against Podman's Docker-compatible API socket instead of Docker. Measurement only:
+  # continue-on-error keeps a failure here from turning the workflow red or blocking a release, so
+  # read the job log for the per-test results. Podman is not installed by this job; ubuntu-24.04
+  # lists it among its installed tools
+  # (https://github.com/actions/runner-images/blob/main/images/ubuntu/Ubuntu2404-Readme.md), and
+  # the first step fails with a clear message if that is no longer true. The API service is
+  # `podman system service` (https://docs.podman.io/en/latest/markdown/podman-system-service.1.html).
+  podman:
+    name: podman socket (exec and runner gates)
+    runs-on: ubuntu-24.04
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+
+      # A private runtime dir keeps rootless Podman's state and API socket in one place whether or
+      # not the runner user has a login session (/run/user/<uid>).
+      - name: podman version and info
+        run: |
+          if ! command -v podman >/dev/null 2>&1; then
+            echo "::error::podman is not on this runner. ubuntu-24.04 was expected to ship it; install it in this job (apt-get install podman) or change the runner image."
+            exit 1
+          fi
+          mkdir -m 700 "$RUNNER_TEMP/xdg"
+          echo "XDG_RUNTIME_DIR=$RUNNER_TEMP/xdg" >> "$GITHUB_ENV"
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP/xdg"
+          podman --version
+          podman info
+
+      - name: start podman API socket
+        run: |
+          sock="$XDG_RUNTIME_DIR/podman/podman.sock"
+          mkdir -p "$(dirname "$sock")"
+          nohup podman system service --time=0 "unix://$sock" > "$RUNNER_TEMP/podman-service.log" 2>&1 &
+          for _ in $(seq 1 30); do
+            if curl -fsS --unix-socket "$sock" http://d/_ping >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+          curl -fsS --unix-socket "$sock" http://d/_ping || { echo "::error::podman API socket did not answer"; cat "$RUNNER_TEMP/podman-service.log"; exit 1; }
+          echo
+          echo "DOCKER_HOST=unix://$sock" >> "$GITHUB_ENV"
+          echo "DOCKER_HOST=unix://$sock"
+
+      # Built with Podman. The runner gate's tests start workers with the `docker` CLI (hardcoded in
+      # internal/runner/stream/docker_test.go); with DOCKER_HOST set, that CLI talks to this socket.
+      - name: podman build (runner capture image)
+        run: podman build -t tpa-runner-capture -f internal/runner/testdata/capture/Containerfile internal/runner/testdata/capture
+
+      # Same variables and package as `Invoke-Build Gated -Gate Exec`. busybox:1.37 is left to the
+      # API to pull, so how Podman resolves the short name is part of the measurement.
+      - name: go test (exec gate)
+        env:
+          ANSIBLE_EXEC_DOCKER_TEST: "1"
+        run: |
+          set -o pipefail
+          echo "DOCKER_HOST=$DOCKER_HOST"
+          go test ./internal/exec/container/ -count=1 -v -timeout 60m 2>&1 | tee exec.log
+          if grep -E "^[[:space:]]*--- SKIP" exec.log; then
+            echo "a gated test skipped"
+            exit 1
+          fi
+
+      # Same variables, package and -run as `Invoke-Build Gated -Gate Runner`.
+      - name: go test (runner gate)
+        if: always()
+        env:
+          ANSIBLE_RUNNER_DOCKER_TEST: "1"
+        run: |
+          set -o pipefail
+          echo "DOCKER_HOST=$DOCKER_HOST"
+          go test ./internal/runner/stream/ -run Docker -count=1 -v -timeout 60m 2>&1 | tee runner.log
+          if grep -E "^[[:space:]]*--- SKIP" runner.log; then
+            echo "a gated test skipped"
+            exit 1
+          fi
+
+      - name: podman service log
+        if: always()
+        run: cat "$RUNNER_TEMP/podman-service.log" || true
