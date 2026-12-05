@@ -54,13 +54,9 @@ func (p *ansibleProvider) Metadata(_ context.Context, _ provider.MetadataRequest
 
 func (p *ansibleProvider) Schema(_ context.Context, _ provider.SchemaRequest, resp *provider.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		MarkdownDescription: "Runs Ansible from Terraform through `ansible-runner` inside an execution environment (EE). " +
-			"The provider speaks runner's `transmit`/`worker`/`process` stream protocol in Go, so the controller needs no host " +
-			"Ansible and works on Windows. Requires Terraform 1.16.0 or later. The action is Terraform-only; resources, data sources and ephemeral resources " +
-			"also load in OpenTofu (see the README). It registers the resources, data sources, ephemeral resources and the action " +
-			"`ansible_playbook_run` documented here, and no list resources or functions.\n\n" +
-			"Not supported yet: ad-hoc commands, the `receptor` execution target (rejected at plan time), AWX or Automation Controller, " +
-			"and Docker Compose and Swarm targets. Runs use the `container` or `local` target.",
+		MarkdownDescription: "Runs Ansible from Terraform through `ansible-runner` inside an execution environment (EE): " +
+			"playbook runs are Terraform actions; inventory, content and EE definitions are resources and data sources. " +
+			"An independent provider, not a fork of `ansible/ansible`. Requires Terraform 1.16.0 or later.",
 		Attributes: map[string]schema.Attribute{},
 	}
 }

@@ -6,7 +6,7 @@
 
 A Terraform provider that runs Ansible the way AWX does: through [`ansible-runner`](https://ansible.readthedocs.io/projects/runner/) inside an **execution environment** (EE) container. Playbook runs are Terraform **actions**. Inventory, content and EE definitions are resources and data sources. Secrets come in through ephemeral resources and write-only arguments, so they never reach state or the plan.
 
-Registry address: `JerryBalmer1/ansible`. Status: **0.1.0**. Everything listed under [What it does](#what-it-does) is implemented and documented under [docs/](docs/index.md); [CHANGELOG.md](CHANGELOG.md) lists what changed.
+Registry address: `JerryBalmer1/ansible`. Status: **0.1.1**. Everything listed under [What it does](#what-it-does) is implemented and documented under [docs/](docs/index.md); [CHANGELOG.md](CHANGELOG.md) lists what changed.
 
 ## What it does
 

@@ -9,6 +9,21 @@ description: |-
 
 {{ .Description | trimspace }}
 
+## Compatibility
+
+- **OpenTofu:** resources, data sources and ephemeral resources load. The `ansible_playbook_run` action is Terraform-only (see the README).
+- **Controller OS:** Windows, Linux and macOS. The provider speaks runner's `transmit`/`worker`/`process` stream protocol in Go, so the controller needs no host Ansible.
+- **Registered:** the resources, data sources, ephemeral resources and the action `ansible_playbook_run` documented here. No list resources or functions.
+
+## Not supported yet
+
+- Ad-hoc commands.
+- The `receptor` execution target (rejected at plan time).
+- AWX or Automation Controller.
+- Docker Compose and Swarm targets.
+
+Runs use the `container` or `local` target.
+
 ## Overview
 
 - Playbook runs are an action, [`ansible_playbook_run`](https://registry.terraform.io/providers/JerryBalmer1/ansible/latest/docs/actions/playbook_run). Trigger it from a resource's `lifecycle { action_trigger { ... } }` or with `terraform apply -invoke=action.ansible_playbook_run.<name>`. Each play, task and host result appears as progress; a failed run is an error diagnostic.

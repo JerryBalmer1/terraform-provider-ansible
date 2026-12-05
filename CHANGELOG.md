@@ -2,6 +2,10 @@
 
 Maintained by hand. GoReleaser does not generate release notes (`changelog.disable: true`).
 
+## 0.1.1 - 2026-12-04
+
+- Docs: the provider description is two sentences and says the provider is independent of `ansible/ansible`. The compatibility notes and the not-supported-yet list moved from that description into their own sections of the Registry overview (`templates/index.md.tmpl`).
+
 ## 0.1.0 - 2026-12-04
 
 First build pass.

@@ -1,6 +1,6 @@
 # terraform-provider-ansible
 
-Terraform provider that runs Ansible through `ansible-runner` inside an execution environment (EE), built on `terraform-plugin-framework` v1.19.0 (protocol 6, no mux). Module `github.com/JerryBalmer1/terraform-provider-ansible`, registry address `JerryBalmer1/ansible`, version 0.1.0 (`var version` in `main.go`; GoReleaser overrides it with `-X main.version`). Terraform >= 1.16.0. The design is in [docs/research/00-synthesis.md](docs/research/00-synthesis.md); measured facts are in [docs/experiments/](docs/experiments/README.md).
+Terraform provider that runs Ansible through `ansible-runner` inside an execution environment (EE), built on `terraform-plugin-framework` v1.19.0 (protocol 6, no mux). Module `github.com/JerryBalmer1/terraform-provider-ansible`, registry address `JerryBalmer1/ansible`, version 0.1.1 (`var version` in `main.go`; GoReleaser overrides it with `-X main.version`). Terraform >= 1.16.0. The design is in [docs/research/00-synthesis.md](docs/research/00-synthesis.md); measured facts are in [docs/experiments/](docs/experiments/README.md).
 
 ## Working rules
 
