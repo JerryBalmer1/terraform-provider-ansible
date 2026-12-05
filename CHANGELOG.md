@@ -2,6 +2,10 @@
 
 Maintained by hand. GoReleaser does not generate release notes (`changelog.disable: true`).
 
+## Unreleased
+
+- `ansible_playbook_run`: new optional `target.container.registry_auth` (`server_address`, `username`, write-only `password`) lets the container target pull an execution environment image from a registry that needs credentials. It is sent only as the registry auth of the image pull, and only when set; without it the pull stays anonymous. Reading `~/.docker/config.json` or credential helpers is not supported.
+
 ## 0.1.1 - 2026-12-04
 
 - Docs: the provider description is two sentences and says the provider is independent of `ansible/ansible`. The compatibility notes and the not-supported-yet list moved from that description into their own sections of the Registry overview (`templates/index.md.tmpl`).

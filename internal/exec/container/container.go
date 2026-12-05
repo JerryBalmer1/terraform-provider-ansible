@@ -5,17 +5,21 @@ package container
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"maps"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
 	cerrdefs "github.com/containerd/errdefs"
 	"github.com/moby/moby/api/pkg/stdcopy"
 	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/registry"
 	"github.com/moby/moby/client"
 
 	"github.com/JerryBalmer1/terraform-provider-ansible/internal/exec"
@@ -42,6 +46,41 @@ type Target struct {
 	// EngineHost is the Docker Engine endpoint Cancel talks to (empty =
 	// DOCKER_HOST / platform default). Run uses RunOpts.EngineHost instead.
 	EngineHost string
+	// RegistryAuth, when non-nil, is sent as the registry credentials of the
+	// image pull. It never goes to the worker container, the notes or errors.
+	// Nil leaves the pull anonymous. Reading ~/.docker/config.json or a
+	// credential helper is not supported.
+	RegistryAuth *RegistryAuth
+}
+
+// RegistryAuth is the username and password for a registry that needs them.
+type RegistryAuth struct {
+	// ServerAddress is the registry host (optional; the engine derives it
+	// from the image reference when empty).
+	ServerAddress string
+	Username      string
+	Password      string
+}
+
+// header encodes the credentials as the engine's X-Registry-Auth value
+// (base64url of the JSON AuthConfig).
+func (a *RegistryAuth) header() (string, error) {
+	b, err := json.Marshal(registry.AuthConfig{
+		Username: a.Username, Password: a.Password, ServerAddress: a.ServerAddress,
+	})
+	if err != nil {
+		return "", err
+	}
+	return base64.URLEncoding.EncodeToString(b), nil
+}
+
+// redact removes the password from text that came from outside, such as an
+// error the engine built from the registry's reply.
+func (a *RegistryAuth) redact(text string) string {
+	if a == nil || a.Password == "" {
+		return text
+	}
+	return strings.ReplaceAll(text, a.Password, "***")
 }
 
 var _ exec.Target = (*Target)(nil)
@@ -133,16 +172,47 @@ func (t *Target) ensureImage(ctx context.Context, cli *client.Client, ref string
 		return fmt.Errorf("container target: inspect image %s: %w", ref, err)
 	}
 	t.note(fmt.Sprintf("pulling image %s (not present on the engine)", ref))
-	resp, err := cli.ImagePull(ctx, ref, client.ImagePullOptions{})
+	var pullOpts client.ImagePullOptions
+	if t.RegistryAuth != nil {
+		h, err := t.RegistryAuth.header()
+		if err != nil {
+			return fmt.Errorf("container target: encode registry auth: %w", err)
+		}
+		pullOpts.RegistryAuth = h
+	}
+	resp, err := cli.ImagePull(ctx, ref, pullOpts)
 	if err != nil {
-		return fmt.Errorf("container target: pull image %s: %w", ref, err)
+		return t.pullError(ref, err)
 	}
 	defer resp.Close()
 	if err := resp.Wait(ctx); err != nil {
-		return fmt.Errorf("container target: pull image %s: %w", ref, err)
+		return t.pullError(ref, err)
 	}
 	t.note(fmt.Sprintf("pulled image %s", ref))
 	return nil
+}
+
+// leaks reports whether text holds the password or the encoded header.
+func (a *RegistryAuth) leaks(text string) bool {
+	if strings.Contains(text, a.Password) {
+		return true
+	}
+	h, err := a.header()
+	return err == nil && strings.Contains(text, h)
+}
+
+// pullError builds the pull failure without the registry password, which an
+// engine or registry message could echo back. Only the text is rewritten when
+// there is a secret to hide, so errors.Is/As keep working through %w otherwise.
+func (t *Target) pullError(ref string, err error) error {
+	if t.RegistryAuth == nil || t.RegistryAuth.Password == "" || !t.RegistryAuth.leaks(err.Error()) {
+		return fmt.Errorf("container target: pull image %s: %w", ref, err)
+	}
+	msg := fmt.Sprintf("container target: pull image %s: %v", ref, err)
+	if h, herr := t.RegistryAuth.header(); herr == nil {
+		msg = strings.ReplaceAll(msg, h, "***")
+	}
+	return errors.New(t.RegistryAuth.redact(msg))
 }
 
 func runAttached(ctx context.Context, cli *client.Client, id string, stdin io.Reader, stdout io.Writer, opts exec.RunOpts) (int, error) {

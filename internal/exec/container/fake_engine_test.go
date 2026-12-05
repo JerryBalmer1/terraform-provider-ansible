@@ -2,6 +2,7 @@ package container
 
 import (
 	"bufio"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
@@ -31,20 +32,45 @@ type fakeDocker struct {
 	nextID     int
 
 	// Behaviour knobs, set before the test calls the target.
-	pullStatus   int    // non-zero: image pull answers with this status
-	createStatus int    // non-zero: container create answers with this status
-	startStatus  int    // non-zero: container start answers with this status
-	listStatus   int    // non-zero: container list answers with this status
-	stopStatus   int    // non-zero: container stop answers with this status
-	removeStatus int    // non-zero: container remove answers with this status
-	exitCode     int    // the worker's exit code
-	stdout       string // written to the worker's stdout before the exit
-	stderr       string // written to the worker's stderr before the exit
-	echoStdin    bool   // copy stdin to stdout until stdin ends, then exit
-	hold         bool   // keep running until killed or stopped
+	pullStatus int // non-zero: image pull answers with this status
+	// pullEchoAuth makes a failed pull put the decoded X-Registry-Auth in its message, the way
+	// a careless registry could, so a test can prove the target does not pass it on.
+	pullEchoAuth bool
+	pullAuth     []pullAuthSeen // one entry per image pull request
+	createStatus int            // non-zero: container create answers with this status
+	startStatus  int            // non-zero: container start answers with this status
+	listStatus   int            // non-zero: container list answers with this status
+	stopStatus   int            // non-zero: container stop answers with this status
+	removeStatus int            // non-zero: container remove answers with this status
+	exitCode     int            // the worker's exit code
+	stdout       string         // written to the worker's stdout before the exit
+	stderr       string         // written to the worker's stderr before the exit
+	echoStdin    bool           // copy stdin to stdout until stdin ends, then exit
+	hold         bool           // keep running until killed or stopped
 	// attachGap pauses the attach handler right after it sends the 101 reply, the way a busy
 	// CI runner can delay that goroutine between the reply and its next statement.
 	attachGap time.Duration
+}
+
+// pullAuthSeen is what one image pull request carried in X-Registry-Auth.
+type pullAuthSeen struct {
+	Present bool
+	Raw     string
+	Decoded registryAuthBody
+}
+
+// registryAuthBody is the JSON the engine API expects inside X-Registry-Auth.
+type registryAuthBody struct {
+	Username      string `json:"username"`
+	Password      string `json:"password"`
+	ServerAddress string `json:"serveraddress"`
+}
+
+// pullAuths returns a copy of what each pull request carried.
+func (f *fakeDocker) pullAuths() []pullAuthSeen {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]pullAuthSeen(nil), f.pullAuth...)
 }
 
 type fakeCall struct {
@@ -223,8 +249,22 @@ func (f *fakeDocker) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, 200, map[string]string{"Id": "sha256:feed"})
 	case path == "/images/create" && r.Method == http.MethodPost:
+		seen := pullAuthSeen{}
+		if vals := r.Header.Values("X-Registry-Auth"); len(vals) > 0 {
+			seen.Present, seen.Raw = true, vals[0]
+			if raw, err := base64.URLEncoding.DecodeString(vals[0]); err == nil {
+				_ = json.Unmarshal(raw, &seen.Decoded)
+			}
+		}
+		f.mu.Lock()
+		f.pullAuth = append(f.pullAuth, seen)
+		f.mu.Unlock()
 		if f.pullStatus != 0 {
-			writeErr(w, f.pullStatus, "pull access denied")
+			msg := "pull access denied"
+			if f.pullEchoAuth {
+				msg += " for " + seen.Decoded.Username + ":" + seen.Decoded.Password + " (" + seen.Raw + ")"
+			}
+			writeErr(w, f.pullStatus, msg)
 			return
 		}
 		ref := r.URL.Query().Get("fromImage")

@@ -28,6 +28,12 @@ ephemeral "ansible_vault_string" "token" {
   vault_password = var.vault_password
 }
 
+# Registry password for the EE image, kept in a vault file in the repo.
+ephemeral "ansible_vault_string" "registry_password" {
+  content        = file("${path.module}/registry-password.vault")
+  vault_password = var.vault_password
+}
+
 ephemeral "ansible_ssh_identity" "deploy" {
   private_key_file = "${path.module}/deploy_ed25519"
 }
@@ -60,6 +66,14 @@ action "ansible_playbook_run" "site" {
       container = {
         image   = "registry.example.com/ee/base@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
         network = "lab"
+
+        # Only used when the engine has to pull the image. Write-only: the
+        # password comes from an ephemeral value, never from state or the plan.
+        registry_auth = {
+          server_address = "registry.example.com"
+          username       = "ci-puller"
+          password       = ephemeral.ansible_vault_string.registry_password.plaintext
+        }
       }
     }
 
@@ -151,6 +165,17 @@ Optional:
 
 - `engine_host` (String) Docker Engine endpoint, for example `unix:///var/run/docker.sock`, `npipe:////./pipe/docker_engine` or `tcp://host:2376`. Default: `DOCKER_HOST`, else the platform default.
 - `network` (String) Docker network for the worker container, for example the network the managed hosts' containers are on.
+- `registry_auth` (Attributes) Credentials for pulling `image` from a registry that needs them. Sent only as the registry auth of the image pull, and only when the engine does not already have the image. Without it the pull is anonymous. Reading `~/.docker/config.json` or a credential helper is not supported: pass the credentials here, or pull the image on the engine yourself beforehand. (see [below for nested schema](#nestedatt--target--container--registry_auth))
+
+<a id="nestedatt--target--container--registry_auth"></a>
+### Nested Schema for `target.container.registry_auth`
+
+Optional:
+
+- `password` (String, [Write-only](https://developer.hashicorp.com/terraform/language/resources/ephemeral#write-only-arguments)) Registry password or token (write-only). Required together with `username`. Pass an ephemeral value (ephemeral variable or ephemeral resource output); a literal is stored in the saved plan file. It is never written to state, progress notes, error text or runner's env files.
+- `server_address` (String) Registry host, for example `registry.example.com`. Default: derived from `image` by the engine.
+- `username` (String) Registry user. Required together with `password`.
+
 
 
 <a id="nestedatt--target--local"></a>

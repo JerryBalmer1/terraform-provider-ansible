@@ -25,6 +25,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-log/tflog"
 
 	"github.com/JerryBalmer1/terraform-provider-ansible/internal/exec"
+	"github.com/JerryBalmer1/terraform-provider-ansible/internal/exec/container"
 	"github.com/JerryBalmer1/terraform-provider-ansible/internal/exec/receptor"
 	"github.com/JerryBalmer1/terraform-provider-ansible/internal/lineage"
 	"github.com/JerryBalmer1/terraform-provider-ansible/internal/runner/datadir"
@@ -114,6 +115,14 @@ type runContainerModel struct {
 	Image      types.String `tfsdk:"image"`
 	EngineHost types.String `tfsdk:"engine_host"`
 	Network    types.String `tfsdk:"network"`
+	// RegistryAuth is write-only: Terraform only passes it in the config.
+	RegistryAuth types.Object `tfsdk:"registry_auth"`
+}
+
+type runRegistryAuthModel struct {
+	ServerAddress types.String `tfsdk:"server_address"`
+	Username      types.String `tfsdk:"username"`
+	Password      types.String `tfsdk:"password"`
 }
 
 type runLocalModel struct {
@@ -198,6 +207,29 @@ func (a *playbookRunAction) Schema(_ context.Context, _ action.SchemaRequest, re
 							"network": schema.StringAttribute{
 								Optional:            true,
 								MarkdownDescription: "Docker network for the worker container, for example the network the managed hosts' containers are on.",
+							},
+							"registry_auth": schema.SingleNestedAttribute{
+								Optional: true,
+								MarkdownDescription: "Credentials for pulling `image` from a registry that needs them. Sent only as the registry auth of the image pull, " +
+									"and only when the engine does not already have the image. Without it the pull is anonymous. " +
+									"Reading `~/.docker/config.json` or a credential helper is not supported: pass the credentials here, " +
+									"or pull the image on the engine yourself beforehand.",
+								Attributes: map[string]schema.Attribute{
+									"server_address": schema.StringAttribute{
+										Optional:            true,
+										MarkdownDescription: "Registry host, for example `registry.example.com`. Default: derived from `image` by the engine.",
+									},
+									"username": schema.StringAttribute{
+										Optional:            true,
+										MarkdownDescription: "Registry user. Required together with `password`.",
+									},
+									"password": schema.StringAttribute{
+										Optional: true, WriteOnly: true,
+										MarkdownDescription: "Registry password or token (write-only). Required together with `username`. " +
+											"Pass an ephemeral value (ephemeral variable or ephemeral resource output); a literal is stored in the saved plan file. " +
+											"It is never written to state, progress notes, error text or runner's env files.",
+									},
+								},
 							},
 						},
 					},
@@ -479,7 +511,47 @@ func (a *playbookRunAction) validateTarget(ctx context.Context, m *playbookRunMo
 					fmt.Sprintf("%q can change between runs. Pin the EE image with repo@sha256:<digest> or an image ID (sha256:...).", ref))
 			}
 		}
+		validateRegistryAuth(ctx, c.RegistryAuth, diags)
 	}
+}
+
+var registryAuthPath = tfpath.Root("target").AtName("container").AtName("registry_auth")
+
+// validateRegistryAuth checks target.container.registry_auth: username and
+// password go together and neither may be empty. Unknown values are skipped.
+// It never puts the password in a message.
+func validateRegistryAuth(ctx context.Context, o types.Object, diags *diag.Diagnostics) {
+	if o.IsNull() || o.IsUnknown() {
+		return
+	}
+	var r runRegistryAuthModel
+	diags.Append(o.As(ctx, &r, objectAsOpts)...)
+	if diags.HasError() {
+		return
+	}
+	for name, v := range map[string]types.String{"server_address": r.ServerAddress, "username": r.Username, "password": r.Password} {
+		if !v.IsNull() && !v.IsUnknown() && v.ValueString() == "" {
+			diags.AddAttributeError(registryAuthPath.AtName(name), "Empty registry_auth value", name+" must not be empty when set.")
+		}
+	}
+	switch {
+	case r.Username.IsNull() && r.Password.IsNull():
+		diags.AddAttributeError(registryAuthPath, "Incomplete registry_auth", "registry_auth needs username and password; server_address alone, or an empty block, carries no credentials. Remove the block to pull anonymously.")
+	case r.Username.IsNull():
+		diags.AddAttributeError(registryAuthPath.AtName("username"), "Missing registry username", "registry_auth.password is set, so registry_auth.username is required.")
+	case r.Password.IsNull():
+		diags.AddAttributeError(registryAuthPath.AtName("password"), "Missing registry password", "registry_auth.username is set, so registry_auth.password is required.")
+	}
+}
+
+// runRegistryAuth converts the validated block; nil when it is unset.
+func runRegistryAuth(ctx context.Context, o types.Object, diags *diag.Diagnostics) *container.RegistryAuth {
+	if o.IsNull() || o.IsUnknown() {
+		return nil
+	}
+	var r runRegistryAuthModel
+	diags.Append(o.As(ctx, &r, objectAsOpts)...)
+	return &container.RegistryAuth{ServerAddress: r.ServerAddress.ValueString(), Username: r.Username.ValueString(), Password: r.Password.ValueString()}
 }
 
 func (a *playbookRunAction) Invoke(ctx context.Context, req action.InvokeRequest, resp *action.InvokeResponse) {
@@ -510,6 +582,10 @@ type runPlan struct {
 	opts    exec.RunOpts
 	scrub   *runScrubber
 	secrets bool
+	// registryAuth is applied to a container target after newTarget builds
+	// it. It lives here, not in runTargetConfig, so it is never logged with
+	// the target; child runs copy the plan and share it.
+	registryAuth *container.RegistryAuth
 	// lineage places the run in its run tree. Its ExtraVars() are in
 	// dd.ExtraVars and its Labels() in opts.Labels. A root run has
 	// RootRunID == RunID, Depth 0 and the action's max_depth and budget.
@@ -533,6 +609,9 @@ func (a *playbookRunAction) buildRun(ctx context.Context, m *playbookRunModel) (
 		p.target = runTargetConfig{Kind: runTargetContainer, Image: c.Image.ValueString(), EngineHost: c.EngineHost.ValueString(), Network: c.Network.ValueString()}
 		p.opts.Image = p.target.Image
 		p.opts.EngineHost = p.target.EngineHost
+		if ra := runRegistryAuth(ctx, c.RegistryAuth, &diags); ra != nil {
+			p.registryAuth = ra
+		}
 	case !t.Local.IsNull():
 		var l runLocalModel
 		diags.Append(t.Local.As(ctx, &l, objectAsOpts)...)
@@ -601,6 +680,9 @@ func (a *playbookRunAction) buildRun(ctx context.Context, m *playbookRunModel) (
 		if v := s.ValueString(); v != "" {
 			secrets = append(secrets, v)
 		}
+	}
+	if p.registryAuth != nil {
+		secrets = append(secrets, p.registryAuth.Password)
 	}
 	secrets = runSecretStrings(secretVars, secrets)
 	hostSecrets := map[string]map[string]string{}
@@ -795,6 +877,9 @@ func (a *playbookRunAction) executeRun(ctx context.Context, p *runPlan, resp *ac
 	if err != nil {
 		resp.Diagnostics.AddError("Cannot create the execution target", err.Error())
 		return "error"
+	}
+	if ct, ok := target.(*container.Target); ok {
+		ct.RegistryAuth = p.registryAuth
 	}
 
 	// A re-run with the same run_id replaces the previous artifacts.

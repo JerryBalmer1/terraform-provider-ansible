@@ -515,3 +515,87 @@ func TestRunWorkerSeesAttachedConnWhenAttachHandlerIsSlow(t *testing.T) {
 		t.Fatalf("stdout = %q, want the stdin echoed back", out.String())
 	}
 }
+
+func TestPullSendsRegistryAuthOnlyWhenSet(t *testing.T) {
+	f := newFakeDocker(t)
+	tgt := &Target{RegistryAuth: &RegistryAuth{ServerAddress: "registry.example", Username: "ci", Password: "s3cr3t-pw"}}
+	if _, err := tgt.Run(context.Background(), strings.NewReader(""), &bytes.Buffer{}, exec.RunOpts{Image: "registry.example/ee:1", EngineHost: f.host()}); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	got := f.pullAuths()
+	if len(got) != 1 || !got[0].Present {
+		t.Fatalf("pull auth = %+v, want one pull with X-Registry-Auth", got)
+	}
+	want := registryAuthBody{Username: "ci", Password: "s3cr3t-pw", ServerAddress: "registry.example"}
+	if got[0].Decoded != want {
+		t.Errorf("decoded auth = %+v, want %+v", got[0].Decoded, want)
+	}
+	if strings.ContainsAny(got[0].Raw, "+/=") && strings.ContainsAny(got[0].Raw, "+/") {
+		t.Errorf("header %q is not base64url", got[0].Raw)
+	}
+}
+
+func TestPullSendsNoAuthHeaderWhenUnset(t *testing.T) {
+	f := newFakeDocker(t)
+	if _, err := (&Target{}).Run(context.Background(), strings.NewReader(""), &bytes.Buffer{}, exec.RunOpts{Image: "registry.example/ee:1", EngineHost: f.host()}); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	got := f.pullAuths()
+	if len(got) != 1 || got[0].Present {
+		t.Fatalf("pull auth = %+v, want one pull without X-Registry-Auth", got)
+	}
+}
+
+func TestPresentImageSendsNoAuth(t *testing.T) {
+	f := newFakeDocker(t)
+	f.images["i"] = true
+	tgt := &Target{RegistryAuth: &RegistryAuth{Username: "ci", Password: "s3cr3t-pw"}}
+	if _, err := tgt.Run(context.Background(), strings.NewReader(""), &bytes.Buffer{}, exec.RunOpts{Image: "i", EngineHost: f.host()}); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if got := f.pullAuths(); len(got) != 0 {
+		t.Errorf("pulled a present image: %+v", got)
+	}
+}
+
+func TestAuthenticatedPullFailureDoesNotLeakPassword(t *testing.T) {
+	const pw = "s3cr3t-pw"
+	for _, echo := range []bool{false, true} {
+		f := newFakeDocker(t)
+		f.pullStatus = 401
+		f.pullEchoAuth = echo
+		var notes []string
+		tgt := &Target{
+			RegistryAuth: &RegistryAuth{Username: "ci", Password: pw},
+			Notify:       func(m string) { notes = append(notes, m) },
+		}
+		code, err := tgt.Run(context.Background(), strings.NewReader(""), &bytes.Buffer{}, exec.RunOpts{Image: "nope:1", EngineHost: f.host()})
+		if err == nil || code != -1 || !strings.Contains(err.Error(), "pull image nope:1") {
+			t.Fatalf("echo=%v: Run = %d, %v", echo, code, err)
+		}
+		if strings.Contains(err.Error(), pw) {
+			t.Errorf("echo=%v: error contains the password: %v", echo, err)
+		}
+		if raw := f.pullAuths()[0].Raw; strings.Contains(err.Error(), raw) {
+			t.Errorf("echo=%v: error contains the encoded header", echo)
+		}
+		for _, n := range notes {
+			if strings.Contains(n, pw) {
+				t.Errorf("echo=%v: note contains the password: %q", echo, n)
+			}
+		}
+	}
+}
+
+func TestRegistryAuthRedact(t *testing.T) {
+	var nilAuth *RegistryAuth
+	if got := nilAuth.redact("x"); got != "x" {
+		t.Errorf("nil redact = %q", got)
+	}
+	if got := (&RegistryAuth{}).redact("x"); got != "x" {
+		t.Errorf("empty password redact = %q", got)
+	}
+	if got := (&RegistryAuth{Password: "pw"}).redact("a pw b pw"); got != "a *** b ***" {
+		t.Errorf("redact = %q", got)
+	}
+}

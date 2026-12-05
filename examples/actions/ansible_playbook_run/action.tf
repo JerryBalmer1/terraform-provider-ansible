@@ -7,6 +7,12 @@ ephemeral "ansible_vault_string" "token" {
   vault_password = var.vault_password
 }
 
+# Registry password for the EE image, kept in a vault file in the repo.
+ephemeral "ansible_vault_string" "registry_password" {
+  content        = file("${path.module}/registry-password.vault")
+  vault_password = var.vault_password
+}
+
 ephemeral "ansible_ssh_identity" "deploy" {
   private_key_file = "${path.module}/deploy_ed25519"
 }
@@ -39,6 +45,14 @@ action "ansible_playbook_run" "site" {
       container = {
         image   = "registry.example.com/ee/base@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
         network = "lab"
+
+        # Only used when the engine has to pull the image. Write-only: the
+        # password comes from an ephemeral value, never from state or the plan.
+        registry_auth = {
+          server_address = "registry.example.com"
+          username       = "ci-puller"
+          password       = ephemeral.ansible_vault_string.registry_password.plaintext
+        }
       }
     }
 

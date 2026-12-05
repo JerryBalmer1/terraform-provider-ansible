@@ -23,6 +23,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-testing/tfversion"
 
 	"github.com/JerryBalmer1/terraform-provider-ansible/internal/exec"
+	"github.com/JerryBalmer1/terraform-provider-ansible/internal/exec/container"
 	"github.com/JerryBalmer1/terraform-provider-ansible/internal/lineage"
 	"github.com/JerryBalmer1/terraform-provider-ansible/internal/runner/datadir"
 	"github.com/JerryBalmer1/terraform-provider-ansible/internal/runner/stream"
@@ -543,6 +544,48 @@ func TestPlaybookRunActionValidation(t *testing.T) {
     target = { container = { image = %q } }`, content, testImage),
 			want: `(?s)max_depth.*at least 0`,
 		},
+		"registry_auth password without username": {
+			body: fmt.Sprintf(`content = %q
+    playbook = "site.yml"
+    run_id = "t"
+    target = { container = { image = %q, registry_auth = { password = "pw-1" } } }`, content, testImage),
+			want: `(?s)Missing registry username`,
+		},
+		"registry_auth username without password": {
+			body: fmt.Sprintf(`content = %q
+    playbook = "site.yml"
+    run_id = "t"
+    target = { container = { image = %q, registry_auth = { username = "ci" } } }`, content, testImage),
+			want: `(?s)Missing registry password`,
+		},
+		"registry_auth server_address only": {
+			body: fmt.Sprintf(`content = %q
+    playbook = "site.yml"
+    run_id = "t"
+    target = { container = { image = %q, registry_auth = { server_address = "registry.example" } } }`, content, testImage),
+			want: `(?s)Incomplete registry_auth`,
+		},
+		"registry_auth empty block": {
+			body: fmt.Sprintf(`content = %q
+    playbook = "site.yml"
+    run_id = "t"
+    target = { container = { image = %q, registry_auth = {} } }`, content, testImage),
+			want: `(?s)Incomplete registry_auth`,
+		},
+		"registry_auth empty username": {
+			body: fmt.Sprintf(`content = %q
+    playbook = "site.yml"
+    run_id = "t"
+    target = { container = { image = %q, registry_auth = { username = "", password = "pw-1" } } }`, content, testImage),
+			want: `(?s)Empty registry_auth value.*username must not be empty`,
+		},
+		"registry_auth empty password": {
+			body: fmt.Sprintf(`content = %q
+    playbook = "site.yml"
+    run_id = "t"
+    target = { container = { image = %q, registry_auth = { username = "ci", password = "" } } }`, content, testImage),
+			want: `(?s)Empty registry_auth value.*password must not be empty`,
+		},
 		"negative budget": {
 			body: fmt.Sprintf(`content = %q
     playbook = "site.yml"
@@ -733,5 +776,50 @@ func TestRunScrubberAndOverlay(t *testing.T) {
 	want := []string{"host_vars/web/zz-terraform-host-secrets.json", "host_vars/web.yml", "site.yml"}
 	if !slices.Equal(walked, want) {
 		t.Fatalf("walked %q, want %q", walked, want)
+	}
+}
+
+// TestPlaybookRunRegistryAuthReachesContainerTarget checks that registry_auth ends up on the
+// container target the action builds, and that its password stays out of the error text.
+func TestPlaybookRunRegistryAuthReachesContainerTarget(t *testing.T) {
+	const pw = "reg-pass-s3cr3t"
+	cases := map[string]struct {
+		auth string
+		want *container.RegistryAuth
+	}{
+		"set": {
+			auth: fmt.Sprintf(`registry_auth = { server_address = "registry.example", username = "ci", password = %q }`, pw),
+			want: &container.RegistryAuth{ServerAddress: "registry.example", Username: "ci", Password: pw},
+		},
+		"unset": {auth: "", want: nil},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			ct := &container.Target{}
+			withRunDeps(t, func(d *runDeps) {
+				d.newTarget = func(runTargetConfig) (exec.Target, error) { return ct, nil }
+			})
+			// Nothing listens on port 1, so the run stops at the engine: only the wiring is under test.
+			body := fmt.Sprintf(`
+    content  = %q
+    playbook = "site.yml"
+    run_id   = "reg-auth"
+    artifacts_dir = %q
+    target = { container = { image = %q, engine_host = "tcp://127.0.0.1:1", %s } }`,
+				hclPath(writeProject(t)), hclPath(t.TempDir()), testImage, tc.auth)
+			resource.UnitTest(t, runTestCase(resource.TestStep{
+				Config:      playbookRunConfig(body),
+				ExpectError: regexp.MustCompile(`(?s)container target`),
+			}))
+			if tc.want == nil {
+				if ct.RegistryAuth != nil {
+					t.Fatalf("RegistryAuth = %+v, want nil", ct.RegistryAuth)
+				}
+				return
+			}
+			if ct.RegistryAuth == nil || *ct.RegistryAuth != *tc.want {
+				t.Fatalf("RegistryAuth = %+v, want %+v", ct.RegistryAuth, tc.want)
+			}
+		})
 	}
 }
