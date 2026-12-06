@@ -202,7 +202,8 @@ func (a *playbookRunAction) Schema(_ context.Context, _ action.SchemaRequest, re
 							"engine_host": schema.StringAttribute{
 								Optional: true,
 								MarkdownDescription: "Docker Engine endpoint, for example `unix:///var/run/docker.sock`, " +
-									"`npipe:////./pipe/docker_engine` or `tcp://host:2376`. Default: `DOCKER_HOST`, else the platform default.",
+									"`npipe:////./pipe/docker_engine` or `tcp://host:2376`. Default: `DOCKER_HOST`, else the platform default. " +
+									"Podman's Docker-compatible API socket was tested with Podman 4.9.3, rootful and rootless (experiment 04).",
 							},
 							"network": schema.StringAttribute{
 								Optional:            true,

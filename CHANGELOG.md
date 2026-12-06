@@ -4,6 +4,7 @@ Maintained by hand. GoReleaser does not generate release notes (`changelog.disab
 
 ## Unreleased
 
+- Docs: experiment 04 (`docs/experiments/04-podman-socket.md`) records the container target's real-engine Exec gate tests and the Runner gate tests passing against Podman 4.9.3's Docker-compatible socket, rootful and rootless, on a GitHub-hosted ubuntu-24.04 runner (CI run 47585833391). The Registry overview and the `engine_host` description now say so with that scope. Not tested: other Podman versions, SELinux enforcing, `registry_auth`, the acceptance and end-to-end tests, and Podman on Windows or macOS.
 - `ansible_playbook_run`: new optional `target.container.registry_auth` (`server_address`, `username`, write-only `password`) lets the container target pull an execution environment image from a registry that needs credentials. It is sent only as the registry auth of the image pull, and only when set; without it the pull stays anonymous. Reading `~/.docker/config.json` or credential helpers is not supported.
 
 ## 0.1.1 - 2026-12-04

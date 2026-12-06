@@ -35,7 +35,7 @@ Runs use the `container` or `local` target.
 ## Requirements
 
 - Terraform 1.16.0 or later.
-- For the `container` target, a Docker Engine (Docker Desktop, Docker in WSL2, a Linux host, or a remote `DOCKER_HOST`).
+- For the `container` target, a Docker Engine (Docker Desktop, Docker in WSL2, a Linux host, or a remote `DOCKER_HOST`). Podman's Docker-compatible API socket: tested with Podman 4.9.3, rootful and rootless, on Ubuntu 24.04 with SELinux disabled, using fully qualified image names ([experiment 04](https://github.com/JerryBalmer1/terraform-provider-ansible/blob/main/docs/experiments/04-podman-socket.md)). Other Podman versions and setups are untested.
 - An execution environment image with `ansible-runner` 2.4.x on `PATH`. Build one with `ansible_execution_environment`, or bring your own.
 
 No Ansible or Python is needed on the machine that runs Terraform, unless you use the `local` target.

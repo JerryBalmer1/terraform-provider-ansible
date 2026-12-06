@@ -163,7 +163,7 @@ Required:
 
 Optional:
 
-- `engine_host` (String) Docker Engine endpoint, for example `unix:///var/run/docker.sock`, `npipe:////./pipe/docker_engine` or `tcp://host:2376`. Default: `DOCKER_HOST`, else the platform default.
+- `engine_host` (String) Docker Engine endpoint, for example `unix:///var/run/docker.sock`, `npipe:////./pipe/docker_engine` or `tcp://host:2376`. Default: `DOCKER_HOST`, else the platform default. Podman's Docker-compatible API socket was tested with Podman 4.9.3, rootful and rootless (experiment 04).
 - `network` (String) Docker network for the worker container, for example the network the managed hosts' containers are on.
 - `registry_auth` (Attributes) Credentials for pulling `image` from a registry that needs them. Sent only as the registry auth of the image pull, and only when the engine does not already have the image. Without it the pull is anonymous. Reading `~/.docker/config.json` or a credential helper is not supported: pass the credentials here, or pull the image on the engine yourself beforehand. (see [below for nested schema](#nestedatt--target--container--registry_auth))
 
