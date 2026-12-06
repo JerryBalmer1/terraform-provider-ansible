@@ -66,8 +66,9 @@ func (d *controllerRuntimeDataSource) Schema(_ context.Context, _ datasource.Sch
 				MarkdownDescription: "`container` or `local`. `receptor` is accepted but not supported yet.",
 			},
 			"engine_host": schema.StringAttribute{
-				Optional:            true,
-				MarkdownDescription: "Docker Engine endpoint for `container` (default: `DOCKER_HOST`, else the platform default).",
+				Optional: true,
+				MarkdownDescription: "Docker Engine endpoint for `container` (default: `DOCKER_HOST`, else the platform default). " +
+					"Podman's Docker-compatible API socket was tested with Podman 4.9.3, rootful and rootless (experiment 04).",
 			},
 			"runner_path": schema.StringAttribute{
 				Optional:            true,

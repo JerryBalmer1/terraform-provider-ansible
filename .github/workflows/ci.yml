@@ -216,7 +216,7 @@ jobs:
             exit 1
           fi
 
-  # Lane G (docs/research/00-synthesis.md; experiment 04 is not written yet): runs the Exec and Runner
+  # Lane G (docs/research/00-synthesis.md; results in docs/experiments/04-podman-socket.md): runs the Exec and Runner
   # gates against Podman's Docker-compatible API socket instead of Docker, rootful and rootless.
   # Measurement only: continue-on-error keeps a failure here from turning the workflow red or
   # blocking a release, so read the job logs for the per-test results. Podman is not installed by
@@ -351,6 +351,15 @@ jobs:
           P=(podman)
           if [ "$PODMAN_MODE" = rootful ]; then P=(sudo podman); fi
           "${P[@]}" images
+
+      # Records which `docker` CLI the runner gate goes through (experiment 04 could not tell from
+      # the first logs). Informational: each command's failure is printed, never fatal.
+      - name: docker CLI used by the runner gate
+        if: always()
+        run: |
+          command -v docker || echo "docker not found on PATH"
+          docker --version || true
+          docker context ls || true
 
       # Same variables, package and -run as `Invoke-Build Gated -Gate Runner`. The tests start
       # workers with the `docker` CLI (hardcoded in internal/runner/stream/docker_test.go); with

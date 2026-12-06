@@ -38,7 +38,7 @@ output "docker_engine" {
 
 ### Optional
 
-- `engine_host` (String) Docker Engine endpoint for `container` (default: `DOCKER_HOST`, else the platform default).
+- `engine_host` (String) Docker Engine endpoint for `container` (default: `DOCKER_HOST`, else the platform default). Podman's Docker-compatible API socket was tested with Podman 4.9.3, rootful and rootless (experiment 04).
 - `require_valid` (Boolean) Fail with an error diagnostic when the runtime is not valid. Default `false`.
 - `runner_path` (String) ansible-runner executable for `local` (default: found on PATH).
 
