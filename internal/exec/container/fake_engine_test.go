@@ -36,6 +36,11 @@ type fakeDocker struct {
 	// pullMessage replaces the default failure text of a failed pull and of a failed distribution inspect.
 	pullMessage string
 	distStatus  int // non-zero: distribution inspect answers with this status (0 = 200)
+	// The engine's self-description in the version response. The default is what Docker Desktop
+	// 4.78.0 reports (measured): a platform name and an "Engine" component.
+	versionPlatform   string   // "" = "Docker Desktop 4.78.0 (229452)"
+	versionComponents []string // nil = ["Engine"]; Podman reports "Podman Engine"
+	versionStatus     int      // non-zero: the version call answers with this status
 	// pullEchoAuth makes a failed pull put the decoded X-Registry-Auth in its message, the way
 	// a careless registry could, so a test can prove the target does not pass it on.
 	pullEchoAuth bool
@@ -239,7 +244,23 @@ func (f *fakeDocker) serve(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("OSType", "linux")
 		w.WriteHeader(http.StatusOK)
 	case path == "/version" && r.Method == http.MethodGet:
-		writeJSON(w, 200, map[string]string{"Version": "27.0.1", "ApiVersion": "1.50", "Os": "linux", "Arch": "amd64"})
+		if f.versionStatus != 0 {
+			writeErr(w, f.versionStatus, "version unavailable")
+			return
+		}
+		platform, names := f.versionPlatform, f.versionComponents
+		if platform == "" {
+			platform = "Docker Desktop 4.78.0 (229452)"
+		}
+		if names == nil {
+			names = []string{"Engine"}
+		}
+		comps := make([]map[string]string, 0, len(names))
+		for _, n := range names {
+			comps = append(comps, map[string]string{"Name": n, "Version": "27.0.1"})
+		}
+		writeJSON(w, 200, map[string]any{"Version": "27.0.1", "ApiVersion": "1.50", "Os": "linux", "Arch": "amd64",
+			"Platform": map[string]string{"Name": platform}, "Components": comps})
 
 	case len(parts) >= 3 && parts[0] == "images" && parts[len(parts)-1] == "json" && r.Method == http.MethodGet:
 		ref := strings.Join(parts[1:len(parts)-1], "/")

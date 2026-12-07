@@ -83,8 +83,9 @@ func (d *controllerRuntimeDataSource) Schema(_ context.Context, _ datasource.Sch
 				Optional: true,
 				MarkdownDescription: "Image reference to check, for example `registry.example.com/team/ee:1`. Only used with the `container` target; ignored, with a warning, for the others. " +
 					"The engine answers, through its distribution inspect call, so the result is the engine's own view and not this machine's. " +
-					"If the registry host is `localhost`, in `127.0.0.0/8` or `::1` and the engine could not connect to it, `reason` ends with a hint that explains why and prints the fix " +
-					"(on Docker Desktop the engine connects from a VM, where 127.0.0.1 is not your computer; see experiment 05).",
+					"If the registry host is `localhost`, in `127.0.0.0/8` or `::1` and the engine could not connect to it, `reason` ends with a hint. What the hint says depends on what the engine reports about itself: " +
+					"on Docker Desktop it explains that the engine connects from a VM, where 127.0.0.1 is not your computer, and prints the fix (experiment 05); on Podman it says only what experiment 06 measured; " +
+					"for any other engine it is one neutral paragraph; if the engine cannot be asked what it is, there is no hint.",
 			},
 			"require_valid": schema.BoolAttribute{
 				Optional:            true,

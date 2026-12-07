@@ -7,6 +7,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/moby/moby/api/types/system"
+	"github.com/moby/moby/client"
+
 	"github.com/JerryBalmer1/terraform-provider-ansible/internal/exec"
 )
 
@@ -220,11 +223,11 @@ func TestPullHintHoldsNoPassword(t *testing.T) {
 }
 
 func TestLoopbackHintDirect(t *testing.T) {
-	if got := LoopbackHint("127.0.0.1:5000/x:1", nil); got != "" {
+	if got := LoopbackHint(EngineDockerDesktop, "127.0.0.1:5000/x:1", nil); got != "" {
 		t.Errorf("hint for a nil cause: %q", got)
 	}
 	// Without a port in the reference or in the error text, the fix uses the registry default.
-	h := LoopbackHint("localhost/x:1", errors.New("connection refused"))
+	h := LoopbackHint(EngineDockerDesktop, "localhost/x:1", errors.New("connection refused"))
 	for _, want := range []string{"tried to connect to localhost,", "-p 127.0.0.1:5000:5000"} {
 		if !strings.Contains(h, want) {
 			t.Errorf("hint lacks %q:\n%s", want, h)
@@ -295,5 +298,156 @@ func TestInspectImage(t *testing.T) {
 func TestInspectImageEngineUnreachable(t *testing.T) {
 	if _, err := InspectImage(context.Background(), "tcp://127.0.0.1:1", "x:1"); err == nil {
 		t.Fatal("no error for an unreachable engine")
+	}
+}
+
+// engineCases: what each answer to the version call earns for a refused pull of a loopback
+// registry, through Run (the pull error) and through InspectImage (the data source's reason).
+func TestHintByEngine(t *testing.T) {
+	const ref = "127.0.0.1:59007/team/ee:1"
+	const msg = "Error response from daemon: " + refusedOn127
+	cases := []struct {
+		name       string
+		platform   string
+		components []string
+		status     int
+		hint       bool
+		want       []string
+		banned     []string
+	}{
+		{
+			name: "docker desktop", hint: true,
+			want: []string{"Hint: the Docker Engine tried to connect to 127.0.0.1:59007", "On Docker Desktop that network is a VM", "experiment 05",
+				"docker run -d --name registry -p 127.0.0.1:59007:5000 registry:2", "docker port $c"},
+			banned: []string{"Podman", "experiment 06"},
+		},
+		{
+			name: "podman", platform: "linux/amd64/ubuntu-24.04", components: []string{"Podman Engine", "Conmon"}, hint: true,
+			want:   []string{"Hint: Podman tried to connect to 127.0.0.1:59007", "was refused", "experiment 06", "from the machine it runs on"},
+			banned: []string{"Docker Desktop", "VM", "docker run", "docker port", "experiment 05", "registry:2", "port 443"},
+		},
+		{
+			name: "other engine", platform: "Docker Engine - Community", components: []string{"Engine"}, hint: true,
+			want:   []string{"Hint: the engine tried to connect to 127.0.0.1:59007", "was refused", "not necessarily this machine"},
+			banned: []string{"Docker Desktop", "VM", "docker run", "Podman", "experiment"},
+		},
+		{name: "engine cannot be asked", status: 500},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			check := func(t *testing.T, text string) {
+				t.Helper()
+				if got := strings.Contains(text, "Hint:"); got != c.hint {
+					t.Fatalf("hint present = %v, want %v; text:\n%s", got, c.hint, text)
+				}
+				for _, w := range c.want {
+					if !strings.Contains(text, w) {
+						t.Errorf("lacks %q; text:\n%s", w, text)
+					}
+				}
+				for _, b := range c.banned {
+					if strings.Contains(text, b) {
+						t.Errorf("contains %q; text:\n%s", b, text)
+					}
+				}
+			}
+			setup := func() *fakeDocker {
+				f := newFakeDocker(t)
+				f.pullStatus, f.pullMessage, f.distStatus = 500, msg, 500
+				f.versionPlatform, f.versionComponents, f.versionStatus = c.platform, c.components, c.status
+				return f
+			}
+
+			t.Run("run", func(t *testing.T) {
+				f := setup()
+				_, err := (&Target{}).Run(context.Background(), strings.NewReader(""), &bytes.Buffer{}, exec.RunOpts{Image: ref, EngineHost: f.host()})
+				if err == nil {
+					t.Fatal("Run succeeded")
+				}
+				text := err.Error()
+				// The original pull error comes first and is intact, whatever the hint does.
+				if !strings.HasPrefix(text, "container target: pull image "+ref+": ") || !strings.Contains(text, msg) {
+					t.Errorf("pull error not first and intact: %q", text)
+				}
+				if errors.Unwrap(err) == nil {
+					t.Error("the error no longer wraps the engine's error")
+				}
+				check(t, text)
+				if !c.hint && strings.Contains(text, "\n") {
+					t.Errorf("a pull error with no hint must be the pull error alone: %q", text)
+				}
+				if n := f.count("GET /version"); n != 1 {
+					t.Errorf("version calls = %d, want 1", n)
+				}
+			})
+
+			t.Run("inspect", func(t *testing.T) {
+				f := setup()
+				st, err := InspectImage(context.Background(), f.host(), ref)
+				if err != nil {
+					t.Fatalf("a failed engine lookup must not become an error: %v", err)
+				}
+				if st.RegistryReachable || !strings.Contains(st.Reason, "could not reach the registry for "+ref) || !strings.Contains(st.Reason, msg[len("Error response from daemon: "):]) {
+					t.Errorf("status = %+v", st)
+				}
+				check(t, st.Reason)
+			})
+		})
+	}
+}
+
+// The engine is asked only when a hint could apply.
+func TestEngineNotAskedWithoutHint(t *testing.T) {
+	for _, c := range []struct{ image, message string }{
+		{"registry.example.com:5000/ee:1", refusedOn127},
+		{"127.0.0.1:5000/ee:1", "unauthorized: authentication required"},
+		{"alpine:3", refusedOn127},
+	} {
+		f := newFakeDocker(t)
+		f.versionStatus = 500
+		f.pullStatus, f.pullMessage = 500, c.message
+		if _, err := (&Target{}).Run(context.Background(), strings.NewReader(""), &bytes.Buffer{}, exec.RunOpts{Image: c.image, EngineHost: f.host()}); err == nil {
+			t.Fatalf("%s: Run succeeded", c.image)
+		}
+		if n := f.count("GET /version"); n != 0 {
+			t.Errorf("%s: version calls = %d", c.image, n)
+		}
+	}
+}
+
+// A pull of "localhost/..." with no port, on Podman, carries the measured note about it; with a
+// port, or on another engine, it does not.
+func TestPodmanLocalhostNote(t *testing.T) {
+	cause := errors.New(`Get "https://localhost/v2/": dial tcp [::1]:443: connect: connection refused`)
+	with := LoopbackHint(EnginePodman, "localhost/tfansible-test-ee:dev", cause)
+	if !strings.Contains(with, "registry named localhost on port 443") {
+		t.Errorf("no localhost note:\n%s", with)
+	}
+	if strings.Contains(with, "docker run") || strings.Contains(with, "Docker Desktop") {
+		t.Errorf("Podman hint carries Docker Desktop text:\n%s", with)
+	}
+	if got := LoopbackHint(EnginePodman, "localhost:5077/x:1", cause); strings.Contains(got, "port 443") {
+		t.Errorf("note shown for a reference with a port:\n%s", got)
+	}
+	if got := LoopbackHint(EngineUnknown, "localhost/x:1", cause); strings.Contains(got, "port 443") {
+		t.Errorf("note shown for an unknown engine:\n%s", got)
+	}
+}
+
+func TestClassifyEngine(t *testing.T) {
+	podman := client.ServerVersionResult{Platform: client.PlatformInfo{Name: "linux/amd64/ubuntu-24.04"}, Components: []system.ComponentVersion{{Name: "Podman Engine"}}}
+	desktop := client.ServerVersionResult{Platform: client.PlatformInfo{Name: "Docker Desktop 4.78.0 (229452)"}, Components: []system.ComponentVersion{{Name: "Engine"}}}
+	if got := classifyEngine(podman); got != EnginePodman {
+		t.Errorf("podman = %v", got)
+	}
+	if got := classifyEngine(desktop); got != EngineDockerDesktop {
+		t.Errorf("docker desktop = %v", got)
+	}
+	// A platform name that merely mentions Docker Desktop is not Docker Desktop.
+	if got := classifyEngine(client.ServerVersionResult{Platform: client.PlatformInfo{Name: "my Docker Desktop fork"}}); got != EngineUnknown {
+		t.Errorf("embedded name = %v", got)
+	}
+	if got := classifyEngine(client.ServerVersionResult{}); got != EngineUnknown {
+		t.Errorf("empty = %v", got)
 	}
 }

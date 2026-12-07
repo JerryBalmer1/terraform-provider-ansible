@@ -182,11 +182,11 @@ func (t *Target) ensureImage(ctx context.Context, cli *client.Client, ref string
 	}
 	resp, err := cli.ImagePull(ctx, ref, pullOpts)
 	if err != nil {
-		return t.pullError(ref, err)
+		return t.pullError(ctx, cli, ref, err)
 	}
 	defer resp.Close()
 	if err := resp.Wait(ctx); err != nil {
-		return t.pullError(ref, err)
+		return t.pullError(ctx, cli, ref, err)
 	}
 	t.note(fmt.Sprintf("pulled image %s", ref))
 	return nil
@@ -206,9 +206,11 @@ func (a *RegistryAuth) leaks(text string) bool {
 // there is a secret to hide, so errors.Is/As keep working through %w otherwise.
 //
 // When the registry is on the loopback and the engine could not connect to it, the message
-// carries LoopbackHint after a blank line. The hint goes through the same redaction.
-func (t *Target) pullError(ref string, err error) error {
-	hint := t.RegistryAuth.redact(LoopbackHint(ref, err))
+// carries the hint for the engine that answered the version call after a blank line (engineHint);
+// when the engine cannot be asked, there is no hint and the error is the pull error alone. The hint
+// goes through the same redaction.
+func (t *Target) pullError(ctx context.Context, cli *client.Client, ref string, err error) error {
+	hint := t.RegistryAuth.redact(engineHint(ctx, cli, ref, err))
 	if t.RegistryAuth == nil || t.RegistryAuth.Password == "" || !t.RegistryAuth.leaks(err.Error()) {
 		if hint == "" {
 			return fmt.Errorf("container target: pull image %s: %w", ref, err)

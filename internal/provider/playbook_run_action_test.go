@@ -829,7 +829,7 @@ func TestPlaybookRunRegistryAuthReachesContainerTarget(t *testing.T) {
 func TestPlaybookRunTargetErrorHintRendering(t *testing.T) {
 	const ref = "127.0.0.1:59007/team/ee:1"
 	cause := errors.New(`Error response from daemon: Get "http://127.0.0.1:59007/v2/": dial tcp 127.0.0.1:59007: connect: connection refused`)
-	hint := container.LoopbackHint(ref, cause)
+	hint := container.LoopbackHint(container.EngineDockerDesktop, ref, cause)
 	if hint == "" {
 		t.Fatal("no hint for a refused loopback pull")
 	}

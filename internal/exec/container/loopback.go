@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"regexp"
 	"strings"
+	"time"
 
 	cerrdefs "github.com/containerd/errdefs"
 	"github.com/moby/moby/client"
@@ -75,34 +76,136 @@ func isConnectionError(err error) bool {
 
 var dialAddr = regexp.MustCompile(`dial tcp (\[[^\]]+\]:\d+|[^\s:]+:\d+)`)
 
-// LoopbackHint returns an explanation and the fixes for a failed contact with the registry named
-// in ref, or "" when it does not apply: the registry host is not loopback, the failure is not a
-// refused or timed-out connection, or ref has no registry host. The text holds no credentials; it
-// is built from ref and the dialled address only. Paragraphs are separated by blank lines and
-// each command block is indented, so Terraform shows it as written.
-func LoopbackHint(ref string, cause error) string {
-	host, port, ok := registryOf(ref)
-	if !ok || !isLoopbackHost(host) || !isConnectionError(cause) {
+// EngineKind says which engine answered the version call. The hint depends on it because the
+// Docker Desktop explanation (a VM with its own 127.0.0.1) is wrong for an engine that is not
+// Docker Desktop.
+type EngineKind int
+
+const (
+	// EngineUnknown is an engine that answered but is neither of the two below.
+	EngineUnknown EngineKind = iota
+	// EngineDockerDesktop reports a platform name that starts with "Docker Desktop".
+	EngineDockerDesktop
+	// EnginePodman reports a version component named "Podman Engine".
+	EnginePodman
+)
+
+// classifyEngine decides the kind from the engine's own version response: Podman's compatible
+// API lists a component "Podman Engine" (containers/podman v4.9.3, pkg/api/handlers/compat/version.go),
+// and Docker Desktop's platform name is "Docker Desktop <version> (<build>)" (measured on 4.78.0).
+func classifyEngine(v client.ServerVersionResult) EngineKind {
+	for _, c := range v.Components {
+		if c.Name == "Podman Engine" {
+			return EnginePodman
+		}
+	}
+	if strings.HasPrefix(v.Platform.Name, "Docker Desktop") {
+		return EngineDockerDesktop
+	}
+	return EngineUnknown
+}
+
+// engineLookupTimeout bounds the extra version call made after a failed pull.
+const engineLookupTimeout = 5 * time.Second
+
+// identifyEngine asks the engine what it is. A failure is returned as it is; the caller treats it
+// as "no hint", never as a second error.
+func identifyEngine(ctx context.Context, cli *client.Client) (EngineKind, error) {
+	v, err := cli.ServerVersion(ctx, client.ServerVersionOptions{})
+	if err != nil {
+		return EngineUnknown, err
+	}
+	return classifyEngine(v), nil
+}
+
+// engineHint returns the hint for a failed contact with the registry in ref, or "" when it does
+// not apply or when the engine cannot be asked what it is. The engine is asked only when the
+// hint would otherwise apply, and with its own short deadline so a cancelled ctx (which can be
+// the cause of the pull failure) does not hide the answer.
+func engineHint(ctx context.Context, cli *client.Client, ref string, cause error) string {
+	if _, ok := loopbackFacts(ref, cause); !ok {
 		return ""
 	}
-	dialled := host
+	lctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), engineLookupTimeout)
+	defer cancel()
+	kind, err := identifyEngine(lctx, cli)
+	if err != nil {
+		return ""
+	}
+	return LoopbackHint(kind, ref, cause)
+}
+
+// hintFacts is what the hint says about the failed connection.
+type hintFacts struct {
+	host, port string
+	dialled    string // the address the engine dialled, from the error text when it has one
+	outcome    string
+}
+
+// loopbackFacts returns the facts when ref names a loopback registry and cause is a refused or
+// timed-out connection; ok is false otherwise.
+func loopbackFacts(ref string, cause error) (hintFacts, bool) {
+	host, port, ok := registryOf(ref)
+	if !ok || !isLoopbackHost(host) || !isConnectionError(cause) {
+		return hintFacts{}, false
+	}
+	f := hintFacts{host: host, port: port, dialled: host, outcome: "was refused"}
 	if port != "" {
-		dialled = net.JoinHostPort(host, port)
+		f.dialled = net.JoinHostPort(host, port)
 	}
 	if m := dialAddr.FindStringSubmatch(cause.Error()); m != nil {
-		dialled = m[1]
+		f.dialled = m[1]
 	}
-	outcome := "was refused"
 	if !strings.Contains(strings.ToLower(cause.Error()), "refused") {
-		outcome = "got no answer in time"
+		f.outcome = "got no answer in time"
 	}
+	return f, true
+}
+
+// LoopbackHint returns an explanation for a failed contact with the registry named in ref, or ""
+// when it does not apply: the registry host is not loopback, the failure is not a refused or
+// timed-out connection, or ref has no registry host. The text holds no credentials; it is built
+// from ref and the dialled address only. Paragraphs are separated by blank lines and each command
+// block is indented, so Terraform shows it as written.
+//
+// Docker Desktop gets the explanation and the fix measured in experiment 05. Podman gets only what
+// experiment 06 measured. Any other engine gets the neutral first paragraph alone.
+func LoopbackHint(kind EngineKind, ref string, cause error) string {
+	f, ok := loopbackFacts(ref, cause)
+	if !ok {
+		return ""
+	}
+	switch kind {
+	case EngineDockerDesktop:
+		return dockerDesktopHint(f)
+	case EnginePodman:
+		return podmanHint(f)
+	default:
+		return fmt.Sprintf("Hint: the engine tried to connect to %s, the registry address in the image name, and the connection %s. The engine connects from its own network, which is not necessarily this machine, so 127.0.0.1 in the image name may not mean this machine to it.", f.dialled, f.outcome)
+	}
+}
+
+// podmanHint says only what experiment 06 measured on Podman 4.9.3 (Linux, GitHub-hosted runner):
+// the service dialled the registry from the machine it runs on, and a reference beginning
+// "localhost/" without a port that was not on the engine was looked up as a registry named
+// localhost on port 443.
+func podmanHint(f hintFacts) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "Hint: Podman tried to connect to %s, the registry address in the image name, and the connection %s. In experiment 06 (docs/experiments/06-podman-compatibility.md in the provider repository), Podman 4.9.3 on Linux made this connection from the machine it runs on.", f.dialled, f.outcome)
+	if f.host == "localhost" && f.port == "" {
+		b.WriteString("\n\nThe image name starts with localhost/ and has no port. In the same experiment, Podman looked up an image like that, when it was not on the engine, as a registry named localhost on port 443. If you meant an image that is on the engine, check that it exists there under exactly this name.")
+	}
+	return b.String()
+}
+
+func dockerDesktopHint(f hintFacts) string {
 	fixedPort := "5000"
-	if port != "" {
-		fixedPort = port
+	if f.port != "" {
+		fixedPort = f.port
 	}
 
 	var b strings.Builder
-	fmt.Fprintf(&b, "Hint: the Docker Engine tried to connect to %s, the registry address in the image name, and the connection %s. The engine connects from its own network, not from this machine. On Docker Desktop that network is a VM, so 127.0.0.1 there is the VM and not your computer.\n\n", dialled, outcome)
+	fmt.Fprintf(&b, "Hint: the Docker Engine tried to connect to %s, the registry address in the image name, and the connection %s. The engine connects from its own network, not from this machine. On Docker Desktop that network is a VM, so 127.0.0.1 there is the VM and not your computer.\n\n", f.dialled, f.outcome)
 	b.WriteString("Known cause on Docker Desktop: a registry container published with a host port that the engine chose (for example -p 127.0.0.1::5000, or -P) gets one port number on Windows and a different one inside the VM, and docker port shows only the Windows one. The engine can only reach the registry on the VM-side number (experiment 05, docs/experiments/05-docker-desktop-published-ports.md in the provider repository).\n\n")
 	b.WriteString("Fix: publish the registry on a fixed host port, so both sides use the same number, and use that address in the image name. Run it yourself (stop the old registry container first if it holds the name); the provider changes nothing on this machine:\n\n")
 	fmt.Fprintf(&b, "  docker run -d --name registry -p 127.0.0.1:%s:5000 registry:2\n\n", fixedPort)
@@ -148,7 +251,7 @@ type ImageStatus struct {
 	// including 401, 403 and 404; only a failure to connect or any other error does not.
 	RegistryReachable bool
 	// Reason says why the registry is not reachable (empty otherwise). For a loopback registry
-	// that the engine could not connect to it ends with LoopbackHint.
+	// that the engine could not connect to it ends with the hint for the engine that answered (engineHint).
 	Reason string
 }
 
@@ -180,7 +283,7 @@ func inspectImage(ctx context.Context, cli *client.Client, ref string) (ImageSta
 		st.RegistryReachable = true
 	default:
 		st.Reason = fmt.Sprintf("the Docker Engine could not reach the registry for %s: %v", ref, err)
-		if hint := LoopbackHint(ref, err); hint != "" {
+		if hint := engineHint(ctx, cli, ref, err); hint != "" {
 			st.Reason += "\n\n" + hint
 		}
 	}

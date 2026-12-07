@@ -364,3 +364,117 @@ First work item: **1, push this change and read the next run.** Three gates in b
 ### RHEL and SELinux items (required before version 1, not in scope now)
 
 Unchanged from the section above. This run adds nothing to it: SELinux was off on the runner.
+
+## Addendum 2: run 47880188263 (the fixes from addendum 1, run on Podman)
+
+Run 47880188263, commit fa6b2ab ("Podman CI: fix workflow and test assumptions found in first eight-gate run; record results in experiment 06"), started 2026-12-07 17:33:25 UTC, read after it completed. Earlier predictions and the first addendum are left as written. Job logs: `temp\podman-rootful-run-47880188263.log` (job 146843643988), `temp\podman-rootless-run-47880188263.log` (job 146843643904) and `temp\acceptance-run-47880188263.log` (job 146843643883), not committed. Every figure below was read from `--- PASS/FAIL/SKIP` and `ok`/`FAIL` lines inside each gate step's own output, not from step conclusions. Neither podman log has a `--- SKIP` line or the "a gated test skipped" line (count 0 in each).
+
+### The other jobs
+
+| Job | Conclusion |
+|---|---|
+| test (terraform 1.16.x) | success |
+| test (terraform latest) | success |
+| test EE image and tfansible.harness | success |
+| acceptance (terraform latest, Docker on Linux) | success. Result lines: `TestDrift` and `TestDriftOutputUsable`, `TestExecutionEnvironmentDockerBuild`, `TestDockerRegistryAuth` and `TestDockerCancel` PASS in the opt-in gates step; `TestAccEndToEndBuildRunReadBack` and `TestAccSSHTargetsE2E` PASS in the TestAcc step. The changed tests still pass on Docker. |
+| podman rootful (all gates) | failure (`continue-on-error`); one gate failed, Registry |
+| podman rootless (all gates) | failure (`continue-on-error`); one gate failed, Registry |
+| workflow run | success, because both podman jobs are `continue-on-error` |
+
+### Per step, run 1 and run 2
+
+Run 1 is 47877620239 (addendum 1). Durations are seconds; "FAIL" is a `--- FAIL` line in the step's own output.
+
+| Step | Rootful run 1 | Rootful run 2 | Rootless run 1 | Rootless run 2 |
+|---|---|---|---|---|
+| Exec | PASS, 23 s | PASS, 23 s (`ok` 21.9 s) | PASS, 22 s | PASS, 21 s (`ok` 20.8 s) |
+| Runner | PASS, 6 s | PASS, 5 s (3 top-level, 2 sub-test PASS) | PASS, 5 s | PASS, 5 s (same) |
+| `podman load (EE image)` (setup) | FAIL, 22 s (`image not known`) | success, 20 s | FAIL, 20 s | success, 18 s |
+| EEBuild | FAIL, 24 s (`unknown flag: --progress`) | PASS, 57 s (`TestExecutionEnvironmentDockerBuild` 38.0 s) | FAIL, 22 s | PASS, 72 s (53.6 s) |
+| E2E | FAIL, 2 s (same flag) | PASS, 19 s (`TestAccEndToEndBuildRunReadBack` 18.3 s) | FAIL, 1 s | PASS, 20 s (19.4 s) |
+| Content | PASS, 2 s | PASS, 2 s (`TestNetwork` 1.26 s) | PASS, 3 s | PASS, 1 s (1.21 s) |
+| Drift | PASS, 8 s | PASS, 6 s (`TestDriftOutputUsable` 1.71 s, `TestDrift` 4.09 s) | FAIL, 7 s (TempDir cleanup, permission denied) | PASS, 7 s (2.30 s, 4.09 s) |
+| SSH | FAIL, 18 s (pull of `localhost/...`) | PASS, 14 s (`TestAccSSHTargetsE2E` 12.9 s) | FAIL, 16 s | PASS, 16 s (15.1 s) |
+| Registry | FAIL, 3 s (push over HTTPS) | **FAIL**, 3 s (one sub-test) | FAIL, 3 s | **FAIL**, 4 s (one sub-test) |
+
+Exec has 45 top-level and 33 sub-test PASS lines in both legs of run 2 (counted from the logs), the same figures as run 1, with no FAIL and no SKIP. Seven of the eight gates now pass in both modes, and the only failing step in either job is Registry. Registry's own results, rootful (rootless is the same apart from timings): `no_credentials_are_refused`, `wrong_password_fails_without_leaking_either_password`, `right_credentials_pull_and_run`, `image_present_needs_no_credentials` and `registry_that_wants_a_password_counts_as_reachable` PASS; `closed_loopback_port_is_unreachable_and_carries_the_hint` FAIL.
+
+### The one failing step
+
+```
+registry_test.go:351: status = {Present:false RegistryChecked:true RegistryReachable:true Reason:}, want an unreachable registry
+--- FAIL: TestDockerRegistryAuth/closed_loopback_port_is_unreachable_and_carries_the_hint (0.00s)
+```
+
+Both legs, identical. Does the gate reach the code it tests? **Yes.** The `registries.conf.d` drop-in works for the compat API: the push to `127.0.0.1:5077` succeeded and the provider's authenticated pull ran (`right_credentials_pull_and_run` PASS; three `Trying to pull 127.0.0.1:5077/tpa-registry-test/busybox:1.37...` lines in the service log), so the next step after the first addendum's "do not change the provider" instruction is not needed: the drop-in did what it was expected to do. The failure is in `inspectImage`, which the test calls against a closed local port.
+
+What Podman answered is not in the log: the test printed only the verdict. Source (read, not measured): at v4.9.3 `register_distribution.go` registers `GET /distribution/{name}/json` as `compat.UnsupportedHandler` ([register_distribution.go](https://raw.githubusercontent.com/containers/podman/v4.9.3/pkg/api/server/register_distribution.go)), and that handler answers HTTP 404 with the message `Path <path> is not supported` ([unsupported.go](https://raw.githubusercontent.com/containers/podman/v4.9.3/pkg/api/handlers/compat/unsupported.go)). `registryAnswered` ([loopback.go](../../internal/exec/container/loopback.go)) counts a 404 as the registry answering (`cerrdefs.IsNotFound`), so on Podman 4.9.3 the data source would report `registry_reachable = true` for any registry, reachable or not. The 0.00 s duration fits an answer from the service itself that never dialled the port. This corrects inventory item 12 ("whether v4.9.3 has it ... not established"): it is registered, and unsupported.
+
+The test now prints the engine's raw distribution answer when this assertion fails (`registry_test.go`), so the next run turns the source reading into a measurement. The sub-test before it, `registry_that_wants_a_password_counts_as_reachable`, passes on Podman, but by the same 404, so it proves nothing about Podman until the provider change below.
+
+Classification: **provider assumes Docker** (a 404 from this call means "registry answered") and Podman behaviour that needs deciding (what `registry_reachable` should say when the engine does not implement the call). It is not a test-assumes-Docker failure: the test asserts what the data source promises.
+
+### The two questions run 1 could not answer
+
+**Does a bare image name resolve under Podman in E2E? Yes, for an image built on the engine.** `TestAccEndToEndBuildRunReadBack` passes in both legs. The test builds `tfpa-acc-e2e:pass1` with the docker CLI and passes that bare name as `target.container.image` ([acceptance_e2e_test.go:60, 98](../../internal/provider/acceptance_e2e_test.go)); the provider's `ImageInspect` found it and ran the playbook in it. The service logs of both legs list four distinct pulls (`docker.io/library/busybox:1.37`, `docker.io/library/python@sha256:...`, `docker.io/library/registry:2.8.3`, and the three `127.0.0.1:5077/...` attempts) and no pull of `tfpa-acc-e2e`, so no pull was attempted for it. Not measured: whether an image named `localhost/...` is found by its bare name, and `short-name-mode = "enforcing"`.
+
+**Do containers resolve each other by name on a user-created network in SSH? Yes, rootful and rootless.** `TestAccSSHTargetsE2E` passes in both legs. The test creates a network with `docker network create`, starts two sshd containers named `tfpa-acc-ssh-node1-<suffix>` and `...node2...` on it, and writes each `ansible_host` as that container name ([acceptance_ssh_e2e_test.go:94-98, 120-128](../../internal/provider/acceptance_ssh_e2e_test.go)); the worker, a separate container on the same network, connected by those names, the playbook changed both hosts (asserted: `changed_hosts` contains `node1`, `stats.node1.changed = 1`) and the marker files exist inside the containers. The job's `podman info` shows `networkBackend: netavark` with `aardvark-dns` and `pasta` installed (Podman 4.9.3, both legs). The cleanup proof passed (no container, worker, network or image left). Not measured: which component resolved the names (aardvark-dns is the likely one, not isolated here), and anything on Podman 5.x.
+
+### Comparison with the predictions
+
+| Step | Rootful predicted | Rootful actual | Rootless predicted | Rootless actual |
+|---|---|---|---|---|
+| EEBuild | pass (medium) | pass | pass (medium) | pass |
+| Drift | pass (medium) | pass | **fail** (medium-high) | pass, after the ownership-trap fix |
+| E2E | uncertain, leaning fail | pass | uncertain, leaning fail | pass |
+| SSH | uncertain | pass | uncertain | pass |
+| Registry | uncertain, leaning fail | fail, one sub-test, a different cause than predicted (unsupported `/distribution`, not the insecure default or wording) | uncertain, leaning fail | same |
+
+What the inventory got wrong this time: item 12 (the route is registered and unsupported at 4.9.3); item 11's wording worry is settled for the cases the test reached: Podman's body for a pull without credentials and for a wrong password is `{"message":"unauthorized: authentication required"}` (registry_test.go lines 273 and 297 in both legs), which contains `registryAnswerText`'s "unauthorized"; for a refused connection it is `{"message":"connection refused"}` (run 1). Item 13 is settled: the `registries.conf.d` drop-in is honoured by the compat push and pull.
+
+### Classification
+
+| Failure | Class | Inventory item |
+|---|---|---|
+| Registry sub-test: unreachable port reported reachable | provider assumes Docker, plus Podman behaviour that needs deciding | 12 (corrected), 28 (new) |
+
+New inventory item:
+
+| # | Where | Assumes | Podman rootful / rootless | How known |
+|---|---|---|---|---|
+| 28 | [loopback.go](../../internal/exec/container/loopback.go) `registryAnswered`, `inspectImage` | A 404 from `DistributionInspect` is the registry's own answer ("manifest unknown") | Podman 4.9.3 answers 404 `Path ... is not supported` for every call, so `registry_reachable` is `true` whatever the registry | Source read (v4.9.3), consistent with the failing sub-test in both legs; raw answer not yet printed (the test now prints it) |
+
+### What was fixed in this lane
+
+Nothing in the workflow or in a test's assumptions: every workflow and test-assumes-Docker failure from addendum 1 is gone in run 2. The only change is the diagnostic above (the failing sub-test prints Podman's raw answer); it adds no skip and changes no assertion.
+
+### Provider-assumes-Docker: proposed changes, not made in this lane
+
+| Change | Files | Gate step that proves it |
+|---|---|---|
+| When the engine's distribution call is not implemented (404 whose message says `is not supported`), do not count it as the registry answering: `registryAnswered` returns false for it, `ImageStatus` gains a state for "could not be determined", and `ansible_controller_runtime` shows `registry_reachable` as null with a `reason` saying the engine cannot check. Needs a decision, see the work list | `internal/exec/container/loopback.go`, `internal/provider/controller_runtime_data_source.go` (attribute and description), `loopback_test.go`, `registry_test.go` (the two reachability sub-tests assert the undetermined state when the engine says so; Docker unchanged) | Registry step, both podman legs, and the acceptance job (Docker must stay green) |
+| The engine-aware hint (Lane B of this change) | made, see the CHANGELOG | unit tests in `loopback_test.go`; the Registry step's pull path |
+
+### Work list, re-ranked on failures that are the gates' own
+
+Seven of eight gates pass in both modes, so the earlier items that waited for a gate to reach its code are settled. Ranked by what a measured failure or a measured gap still depends on.
+
+| # | Change | Gate step that proves it | Mode | Why here |
+|---|---|---|---|---|
+| 1 | Registry: decide and implement what `registry_reachable` means when the engine does not support distribution inspect (item 28; proposal above) | Registry | both | The only failing gate step, in both modes; it is the gate's own failure and a user-visible false positive (`true` for an unreachable registry) |
+| 2 | Read the next run's raw distribution answer (printed by the changed test) before item 1 is written, to turn the source reading into a measurement | Registry | both | Cheap, and keeps item 1 from resting on source alone |
+| 3 | Tests pick the container CLI (`ANSIBLE_TEST_CONTAINER_CLI`) so a host with only `podman` can run the gates | Runner, E2E, EEBuild, SSH, Drift | both | No gate fails for want of it in CI, where a docker CLI exists; needed only for local Podman |
+| 4 | `localhost/` image-miss handling (item 27): the Podman hint now says what was measured; a dedicated message when the image is simply not on the engine is not needed to make any gate pass | SSH negative case | both | Lower than it was: the load fix removed the trigger in CI |
+| 5 | Sweep against any Docker-compatible socket, check the inspect JSON on Podman | `Invoke-Build ScriptTest` plus a sweep after a gate run | both | Untested only |
+| 6 | Document Podman socket paths and the `DOCKER_HOST`/`engine_host` setup; document that a plain-HTTP registry must be listed in `registries.conf` (measured: Podman 4.9.3 does not treat `127.0.0.1` as insecure) | docs drift check | both | Both facts are measured now |
+| 7 | Decide whether the inventory `docker` connection type needs a Podman sibling | none yet | both | Product decision |
+| 8 | Gates on `podman machine`; Podman 5.x; RHEL and SELinux (items R1-R5) | all eight | VM, both | Not measured at all; CI on Linux is the test bed |
+
+First work item: **1, with 2 as its first half.** It is the only gate step still failing and the failure is the gate's own; every other step passed on both Podman modes and on Docker.
+
+### Not tested, additions
+
+- The raw answer of Podman's distribution call (item 28 rests on source until the next run prints it).
+- A `localhost/...` image found by bare name; `short-name-mode = "enforcing"`.
+- Which component resolves container names on a Podman user-created network.
+- Podman other than 4.9.3.

@@ -348,7 +348,10 @@ func TestDockerRegistryAuth(t *testing.T) {
 			t.Fatal(err)
 		}
 		if st.Present || !st.RegistryChecked || st.RegistryReachable {
-			t.Fatalf("status = %+v, want an unreachable registry", st)
+			// Say what the engine answered, so a run that fails here records the raw answer and not only
+			// the verdict (Podman 4.9.3 answers 404 "Path ... is not supported" for this call).
+			_, derr := cli.DistributionInspect(ctx, closed+"/tpa-registry-test/x:1", client.DistributionInspectOptions{})
+			t.Fatalf("status = %+v, want an unreachable registry; the engine's distribution inspect answered: %v", st, derr)
 		}
 		if !strings.Contains(st.Reason, "Hint:") || !strings.Contains(st.Reason, closed) {
 			t.Fatalf("reason lacks the hint or the address %s:\n%s", closed, st.Reason)
