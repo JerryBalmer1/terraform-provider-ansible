@@ -451,3 +451,117 @@ func TestClassifyEngine(t *testing.T) {
 		t.Errorf("empty = %v", got)
 	}
 }
+
+// Podman's compat API answers HTTP 404 "Path <path> is not supported" to the distribution call
+// (containers/podman v4.9.3 pkg/api/handlers/compat/unsupported.go). That is the engine saying it
+// cannot do the check, not a registry answering 404.
+const podmanUnsupported = "Path /v1.41/distribution/registry.example.com/x:1/json is not supported"
+
+// TestInspectImageByEngineAnswer: what registry_reachable's source (ImageStatus) says for each
+// answer to the distribution call, on each kind of engine.
+func TestInspectImageByEngineAnswer(t *testing.T) {
+	const podmanName, dockerName = "Podman Engine", "Engine"
+	cases := []struct {
+		name        string
+		image       string
+		components  []string
+		versionCode int
+		distCode    int
+		message     string
+		reachable   bool
+		unsupported bool
+		reason      string // substring of Reason, "" = Reason must be empty
+		hint        bool
+	}{
+		{name: "docker: registry answers 404", image: "registry.example.com/x:1", components: []string{dockerName}, distCode: 404, message: "manifest unknown", reachable: true},
+		{name: "docker: registry answers 200", image: "registry.example.com/x:1", components: []string{dockerName}, reachable: true},
+		{name: "docker: auth challenge", image: "registry.example.com/x:1", components: []string{dockerName}, distCode: 401, message: "unauthorized: authentication required", reachable: true},
+		{name: "docker: refused connection", image: "127.0.0.1:59007/x:1", components: []string{dockerName}, distCode: 500, message: refusedOn127, reason: "could not reach the registry for", hint: true},
+		{name: "podman: unsupported 404 is unknown", image: "registry.example.com/x:1", components: []string{podmanName}, distCode: 404, message: podmanUnsupported, unsupported: true, reason: "Podman does not support the registry check"},
+		{name: "podman: unsupported 404 on a loopback ref is unknown, with no connection hint", image: "127.0.0.1:59007/x:1", components: []string{podmanName}, distCode: 404, message: podmanUnsupported, unsupported: true, reason: "Podman does not support the registry check"},
+		{name: "podman: a registry's own 404 is still reachable", image: "registry.example.com/x:1", components: []string{podmanName}, distCode: 404, message: "manifest unknown", reachable: true},
+		{name: "podman: auth challenge is reachable", image: "registry.example.com/x:1", components: []string{podmanName}, distCode: 401, message: "unauthorized: authentication required", reachable: true},
+		{name: "podman: refused connection is false, with the Podman hint", image: "127.0.0.1:59007/x:1", components: []string{podmanName}, distCode: 500, message: refusedOn127, reason: "could not reach the registry for", hint: true},
+		// The text alone is not enough: an engine that identifies as not Podman keeps the 404 reading.
+		{name: "other engine saying not supported keeps the 404 reading", image: "registry.example.com/x:1", components: []string{dockerName}, distCode: 404, message: podmanUnsupported, reachable: true},
+		// If the engine cannot be asked, an unconfirmed answer is never true.
+		{name: "not supported and the engine cannot be asked is unknown", image: "registry.example.com/x:1", versionCode: 500, distCode: 404, message: podmanUnsupported, unsupported: true, reason: "the engine does not support the registry check"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFakeDocker(t)
+			f.versionComponents, f.versionStatus = c.components, c.versionCode
+			f.distStatus, f.pullMessage = c.distCode, c.message
+			st, err := InspectImage(context.Background(), f.host(), c.image)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if st.Present || !st.RegistryChecked || st.RegistryUnsupported != c.unsupported || st.RegistryReachable != c.reachable {
+				t.Fatalf("status = %+v, want reachable=%v unsupported=%v", st, c.reachable, c.unsupported)
+			}
+			if c.reason == "" && st.Reason != "" {
+				t.Errorf("Reason = %q, want empty", st.Reason)
+			}
+			if !strings.Contains(st.Reason, c.reason) {
+				t.Errorf("Reason = %q, want it to contain %q", st.Reason, c.reason)
+			}
+			if got := strings.Contains(st.Reason, "Hint:"); got != c.hint {
+				t.Errorf("hint present = %v, want %v; reason:\n%s", got, c.hint, st.Reason)
+			}
+			if c.unsupported && strings.Contains(st.Reason, "Hint:") {
+				t.Errorf("an unsupported check has no connection, so no loopback hint: %s", st.Reason)
+			}
+		})
+	}
+}
+
+// The loopback hint on a refused pull does not depend on the registry check being answerable: on
+// Podman, where the distribution call is unsupported, the pull error still carries the Podman hint.
+func TestPodmanPullHintWithUnsupportedCheck(t *testing.T) {
+	const ref = "127.0.0.1:59007/team/ee:1"
+	f := newFakeDocker(t)
+	f.versionComponents = []string{"Podman Engine"}
+	f.distStatus = 404
+	f.pullStatus, f.pullMessage = 500, "Error response from daemon: "+refusedOn127
+	_, err := (&Target{}).Run(context.Background(), strings.NewReader(""), &bytes.Buffer{}, exec.RunOpts{Image: ref, EngineHost: f.host()})
+	if err == nil {
+		t.Fatal("Run succeeded")
+	}
+	text := err.Error()
+	for _, want := range []string{"container target: pull image " + ref, "Hint: Podman tried to connect to 127.0.0.1:59007", "was refused", "experiment 06"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("pull error lacks %q:\n%s", want, text)
+		}
+	}
+	if n := f.count("GET /distribution/" + ref + "/json"); n != 0 {
+		t.Errorf("the pull path asked the distribution call %d times; it must not depend on it", n)
+	}
+}
+
+func TestIsUnsupportedAnswer(t *testing.T) {
+	notFound := func(msg string) error {
+		f := newFakeDocker(t)
+		f.distStatus, f.pullMessage = 404, msg
+		cli, err := NewClient(f.host())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer cli.Close()
+		_, err = cli.DistributionInspect(context.Background(), "r.example/x:1", client.DistributionInspectOptions{})
+		return err
+	}
+	for msg, want := range map[string]bool{
+		podmanUnsupported:  true,
+		"manifest unknown": false,
+		"name unknown":     false,
+		"No such image: x": false,
+		"Path /v1.41/containers/json is not supported": false,
+	} {
+		if got := isUnsupportedAnswer(notFound(msg)); got != want {
+			t.Errorf("isUnsupportedAnswer(404 %q) = %v, want %v", msg, got, want)
+		}
+	}
+	if isUnsupportedAnswer(nil) || isUnsupportedAnswer(errors.New(podmanUnsupported)) {
+		t.Error("only a 404 from the engine counts, and nil never does")
+	}
+}

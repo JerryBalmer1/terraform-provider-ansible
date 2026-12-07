@@ -2,11 +2,13 @@ package container
 
 import (
 	"archive/tar"
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/netip"
@@ -331,33 +333,127 @@ func TestDockerRegistryAuth(t *testing.T) {
 	})
 
 	// The engine's own view of a registry (distribution inspect), as ansible_controller_runtime asks it.
+	// Which answer is right depends on the engine: one that cannot do the check (Podman before v6.2.0)
+	// is asserted to say so (unknown, with the reason), and one that can is asserted to answer. The raw
+	// status and body the engine gives for the request are logged either way, so a run records the
+	// cause and not only the verdict.
+	kind, kindErr := identifyEngine(ctx, cli)
+	if kindErr != nil {
+		t.Logf("engine kind unknown: %v", kindErr)
+	}
+	t.Logf("engine kind (provider's own identification): %v (0 unknown, 1 Docker Desktop, 2 Podman)", kind)
+	// engineCannotCheck is decided from the raw answer and the engine identification, not from the
+	// provider's own matcher, so the test does not agree with the code by construction.
+	engineCannotCheck := func(refStr string) bool {
+		status, body, err := rawDistribution(ctx, cli, refStr)
+		if err != nil {
+			t.Fatalf("raw distribution request for %s: %v", refStr, err)
+		}
+		t.Logf("raw distribution request for %s: HTTP status %d, body %q", refStr, status, body)
+		return kind == EnginePodman && status == http.StatusNotFound && strings.Contains(strings.ToLower(body), "is not supported")
+	}
+	assertUnknown := func(t *testing.T, st ImageStatus) {
+		t.Helper()
+		if st.Present || !st.RegistryChecked || !st.RegistryUnsupported || st.RegistryReachable {
+			t.Fatalf("status = %+v, want an absent image with an unsupported (unknown) registry check", st)
+		}
+		if !strings.Contains(st.Reason, "does not support the registry check") {
+			t.Fatalf("reason does not say the engine does not support the check:\n%s", st.Reason)
+		}
+		t.Logf("engine cannot answer, as expected; reason: %s", st.Reason)
+	}
+
 	t.Run("registry that wants a password counts as reachable", func(t *testing.T) {
-		st, err := inspectImage(ctx, cli, addr+"/tpa-registry-test/not-pushed:1")
+		notPushed := addr + "/tpa-registry-test/not-pushed:1"
+		cannot := engineCannotCheck(notPushed)
+		st, err := inspectImage(ctx, cli, notPushed)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if st.Present || !st.RegistryChecked || !st.RegistryReachable || st.Reason != "" {
+		if cannot {
+			assertUnknown(t, st)
+			return
+		}
+		if st.Present || !st.RegistryChecked || st.RegistryUnsupported || !st.RegistryReachable || st.Reason != "" {
 			t.Fatalf("status = %+v, want an absent image on a reachable registry", st)
 		}
 	})
 
 	t.Run("closed loopback port is unreachable and carries the hint", func(t *testing.T) {
 		closed := "127.0.0.1:" + freeLoopbackPort(t)
-		st, err := inspectImage(ctx, cli, closed+"/tpa-registry-test/x:1")
+		closedRef := closed + "/tpa-registry-test/x:1"
+		cannot := engineCannotCheck(closedRef)
+
+		// The check: unknown on an engine that cannot do it, false with the hint on one that can.
+		st, err := inspectImage(ctx, cli, closedRef)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if st.Present || !st.RegistryChecked || st.RegistryReachable {
-			// Say what the engine answered, so a run that fails here records the raw answer and not only
-			// the verdict (Podman 4.9.3 answers 404 "Path ... is not supported" for this call).
-			_, derr := cli.DistributionInspect(ctx, closed+"/tpa-registry-test/x:1", client.DistributionInspectOptions{})
-			t.Fatalf("status = %+v, want an unreachable registry; the engine's distribution inspect answered: %v", st, derr)
+		if cannot {
+			assertUnknown(t, st)
+		} else {
+			if st.Present || !st.RegistryChecked || st.RegistryUnsupported || st.RegistryReachable {
+				t.Fatalf("status = %+v, want an unreachable registry", st)
+			}
+			if !strings.Contains(st.Reason, "Hint:") || !strings.Contains(st.Reason, closed) {
+				t.Fatalf("reason lacks the hint or the address %s:\n%s", closed, st.Reason)
+			}
+			t.Logf("reason: %s", st.Reason)
 		}
-		if !strings.Contains(st.Reason, "Hint:") || !strings.Contains(st.Reason, closed) {
-			t.Fatalf("reason lacks the hint or the address %s:\n%s", closed, st.Reason)
+
+		// The pull: a refused pull carries the hint for this engine whatever the check could say.
+		root := testRunID(t)
+		_, perr := run2(t, ctx, &Target{}, closedRef, root)
+		if perr == nil {
+			t.Fatal("a pull from a closed port succeeded")
 		}
-		t.Logf("reason: %s", st.Reason)
+		wantHint := map[EngineKind]string{
+			EngineDockerDesktop: "Hint: the Docker Engine tried to connect to " + closed,
+			EnginePodman:        "Hint: Podman tried to connect to " + closed,
+			EngineUnknown:       "Hint: the engine tried to connect to " + closed,
+		}[kind]
+		if !strings.Contains(perr.Error(), wantHint) {
+			t.Fatalf("the refused pull lacks %q:\n%v", wantHint, perr)
+		}
+		assertNoLeftovers(t, root)
+		t.Logf("refused pull: %v", perr)
 	})
+}
+
+// run2 runs a worker from ref through tgt, as the subtests' run helper does for the pushed image.
+func run2(t *testing.T, ctx context.Context, tgt *Target, ref, root string) (int, error) {
+	t.Helper()
+	var out bytes.Buffer
+	return tgt.Run(ctx, strings.NewReader(""), &out, exec.RunOpts{Image: ref, Args: []string{"true"}, Labels: runLabels(root)})
+}
+
+// rawDistribution sends the distribution inspect request over the engine's own connection and
+// returns the HTTP status and body as they are, with no interpretation. The request is unversioned
+// (Docker and Podman both register the unversioned path); no credentials are sent.
+func rawDistribution(ctx context.Context, cli *client.Client, ref string) (int, string, error) {
+	conn, err := cli.Dialer()(ctx)
+	if err != nil {
+		return 0, "", err
+	}
+	defer conn.Close()
+	if dl, ok := ctx.Deadline(); ok {
+		_ = conn.SetDeadline(dl)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://d/distribution/"+ref+"/json", nil)
+	if err != nil {
+		return 0, "", err
+	}
+	req.Header.Set("Connection", "close")
+	if err := req.Write(conn); err != nil {
+		return 0, "", err
+	}
+	resp, err := http.ReadResponse(bufio.NewReader(conn), req)
+	if err != nil {
+		return 0, "", err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+	return resp.StatusCode, strings.TrimSpace(string(body)), err
 }
 
 // pushFailure words a failed push. A refused connection to the registry's published 127.0.0.1

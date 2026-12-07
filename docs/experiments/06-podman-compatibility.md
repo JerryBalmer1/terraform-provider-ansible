@@ -478,3 +478,69 @@ First work item: **1, with 2 as its first half.** It is the only gate step still
 - A `localhost/...` image found by bare name; `short-name-mode = "enforcing"`.
 - Which component resolves container names on a Podman user-created network.
 - Podman other than 4.9.3.
+
+## Addendum 3: `registry_reachable` on Podman (item 28, from run 47880188263)
+
+Written 2026-12-07 after reading Podman's source and changing the provider. Nothing here was run on Podman; the Podman statements below are source readings until the next CI run prints the raw answer. Docker Desktop 4.78.0 (Docker Engine 29.5.3) was run locally.
+
+### Facts from Podman's source
+
+Every URL below was fetched at the tag named; "unsupported" means the route is `compat.UnsupportedHandler`.
+
+| Claim | Tag(s) checked | File |
+|---|---|---|
+| `GET /distribution/{name}/json` is registered as `compat.UnsupportedHandler` | v4.0.0, v4.9.3, v4.9.5, v5.0.0, v5.3.0, v5.6.0, v5.7.0, v5.8.0, v5.8.11, v6.0.0, v6.1.0, v6.1.4 | `pkg/api/server/register_distribution.go` ([v4.9.3](https://raw.githubusercontent.com/containers/podman/v4.9.3/pkg/api/server/register_distribution.go)) |
+| The handler answers HTTP 404 with the JSON body `{"message":"Path <request path> is not supported"}` | v4.9.3 (read; the same handler is registered in every tag above) | `pkg/api/handlers/compat/unsupported.go` ([v4.9.3](https://raw.githubusercontent.com/containers/podman/v4.9.3/pkg/api/handlers/compat/unsupported.go)) |
+| The route is implemented (`s.APIHandler(compat.DistributionInspect)`, `{name:.*}`) | v6.2.0-rc1, v6.2.0, v6.2.1 (not in v6.1.4 or v5.8.11) | `pkg/api/server/register_distribution.go`, `pkg/api/handlers/compat/distribution.go` ([v6.2.1](https://raw.githubusercontent.com/containers/podman/v6.2.1/pkg/api/handlers/compat/distribution.go)) |
+| The implementing commit is "api: implement compat distribution inspect endpoint" (Fixes #17726), 2026-03-25 | commit 3611b67505 | `gh api repos/containers/podman/commits/3611b67505` |
+
+So no release before v6.2.0 implements it. The first tag that contains the implementation among those fetched is v6.2.0-rc1 (v6.1.4, the release before it, does not). The implementation resolves short names, opens the registry's image source and reads the manifest, and answers with `utils.HTTPStatusFromRegistryError` of the registry's error. What status a refused connection gets in v6.2 was not read or measured; that is inferred below.
+
+The CI runner's Podman is 4.9.3 (rootful and rootless; `podman --version` in the job, recorded in addendum 2), so the route is unsupported there.
+
+### Another way to ask a Podman engine, from source
+
+At v4.9.3 the compat and libpod routes that contact a registry are (`pkg/api/server/register_images.go`):
+
+- pull: `POST /images/create?fromImage=` and `POST /libpod/images/pull`. Pulling is what must not happen.
+- push: `POST /images/{name}/push` and `POST /libpod/images/{name}/push`. Needs a local image and writes.
+- search: `GET /images/search` and `GET /libpod/images/search` (`pkg/api/handlers/compat/images_search.go`): takes a search term, calls `ImageEngine.Search`, and answers 404 (compat) or an empty list for no results. It searches a registry for names; it does not say whether a given reference's manifest exists, and registries differ in whether they offer search at all. Its answer for a registry that has no search and for a refused connection was not read to the end and was not measured.
+- `GET /libpod/images/{name}/exists`: local storage only.
+
+None of these answers "does this registry answer for this image without pulling it", and the pull API has no dry-run option (`libpod/images_pull.go` options: `quiet`, `compatMode`, `allTags`, `arch`, `os`, `variant`, `tlsVerify`, `pullPolicy`). **No supported way exists on Podman before v6.2.0.** From v6.2.0 the same compat route the provider already calls is implemented, so the provider needs no Podman-specific call.
+
+### What changed in the provider
+
+- The engine's "not supported" answer is told apart by what it returns: HTTP 404 and a message of the form `Path <something>/distribution/<something> is not supported` (`isUnsupportedAnswer`). A registry's own 404 uses the registry's wording ("manifest unknown"), which does not match.
+- The text alone is not trusted: the engine identification from the version call (`classifyEngine`, the `Podman Engine` component) is then asked. Podman gives *unknown*. An engine that identifies as something other than Podman keeps the old reading (404 means a registry answered). If the version call fails, the answer is also *unknown*, because it is not known to be a registry's.
+- *Unknown* is `ImageStatus.RegistryUnsupported`; `ansible_controller_runtime` leaves `registry_reachable` null and `reason` says "Podman does not support the registry check for <image>, so whether the registry is reachable is unknown", with the engine's message appended. `image_present` is not affected.
+- The loopback hint on a refused pull does not depend on the check: the pull path never calls it (`container.go` `engineHint` after a failed pull), and a unit test asserts the Podman hint on a refused pull with the distribution call unsupported.
+
+### What each engine returns for `registry_reachable`
+
+| Engine | Distribution call | `registry_reachable` | How known |
+|---|---|---|---|
+| Docker Desktop 29.5.3 | answers | true / false as before | measured here (Registry gate, raw answers logged: HTTP 500 `no basic auth credentials` for the password-protected registry, HTTP 500 `connection refused` for the closed port) |
+| Podman 4.9.3, rootful and rootless | 404 `Path ... is not supported` | null, `reason` says the engine does not support the check | source; unit tests with a fake engine; **not yet measured on Podman** |
+| Podman 6.2.0 and later | implemented | as for Docker, if the status codes behave like Docker's | source of the route only; the statuses it returns for a refused connection or for a password were not read and not measured |
+| Podman at any version, version call fails | 404 `not supported` | null | unit test |
+| Any other engine | whatever it answers | as before | unchanged |
+
+### Measured and still inferred
+
+Measured: on Docker Desktop, both Registry subtests and the Exec gate pass with the new code (`temp\registry.log`, `temp\exec.log`, not committed); the raw distribution request is logged by the gate (status and body) for both references.
+
+Inferred until the next run: that Podman 4.9.3 answers 404 with that body to the raw request (the Registry gate now logs `raw distribution request for <ref>: HTTP status N, body "..."` on every engine, so the run settles it); that the two subtests take the *unknown* branch on Podman (they choose the branch from that raw answer plus the engine identification, and assert the other branch's behaviour on Docker, so a Podman answer that differs from the source reading fails the step with the answer in the log, instead of passing); the Podman 6.2 behaviour above.
+
+### Work list, updated
+
+| # | Change | Status |
+|---|---|---|
+| 1 | `registry_reachable` on an engine that cannot check | **done, pending the next Podman run to confirm the raw answer** |
+| 2 | Read the raw distribution answer on Podman | the Registry gate now logs it; read it in the next run (`registry.log`, lines `raw distribution request`) |
+| 3 | Tests pick the container CLI (`ANSIBLE_TEST_CONTAINER_CLI`) | unchanged |
+| 4 | `localhost/` image-miss handling (item 27) | unchanged, low |
+| 5 | Sweep against a Docker-compatible socket, check inspect JSON on Podman | unchanged |
+| 6 | Document Podman socket paths, `DOCKER_HOST`/`engine_host`, plain-HTTP registries in `registries.conf` | unchanged; add that `registry_reachable` is null on Podman before 6.2.0 |
+| 7 | Inventory `docker` connection type, Podman sibling | unchanged, product decision |
+| 8 | `podman machine`, Podman 5.x/6.x, RHEL and SELinux | unchanged; add a run on Podman 6.2 to measure what the implemented route returns |

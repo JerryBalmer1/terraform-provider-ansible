@@ -144,6 +144,7 @@ func TestAccControllerRuntime_planRejections(t *testing.T) {
 // image: the engine's own view of an image, through the inspectImage seam.
 func TestAccControllerRuntime_image(t *testing.T) {
 	const loopbackReason = "the Docker Engine could not reach the registry for 127.0.0.1:59007/x:1: connection refused\n\nHint: example hint"
+	const unsupportedReason = "Podman does not support the registry check for podman.example/x:1, so whether the registry is reachable is unknown"
 	var asked []string
 	withRunDeps(t, func(d *runDeps) {
 		d.goos = "linux"
@@ -156,6 +157,8 @@ func TestAccControllerRuntime_image(t *testing.T) {
 				return container.ImageStatus{RegistryChecked: true, RegistryReachable: true}, nil
 			case "127.0.0.1:59007/x:1":
 				return container.ImageStatus{RegistryChecked: true, Reason: loopbackReason}, nil
+			case "podman.example/x:1":
+				return container.ImageStatus{RegistryChecked: true, RegistryUnsupported: true, Reason: unsupportedReason}, nil
 			}
 			return container.ImageStatus{}, errors.New("engine says no")
 		}
@@ -182,6 +185,10 @@ data "ansible_controller_runtime" "answers" {
 data "ansible_controller_runtime" "loopback" {
   execution_target = "container"
   image            = "127.0.0.1:59007/x:1"
+}
+data "ansible_controller_runtime" "unsupported" {
+  execution_target = "container"
+  image            = "podman.example/x:1"
 }
 data "ansible_controller_runtime" "engine_error" {
   execution_target = "container"
@@ -216,6 +223,12 @@ data "ansible_controller_runtime" "receptor" {
 			attr("data.ansible_controller_runtime.loopback", "image_present", "false"),
 			attr("data.ansible_controller_runtime.loopback", "registry_reachable", "false"),
 			attr("data.ansible_controller_runtime.loopback", "reason", loopbackReason),
+
+			// An engine that cannot do the check: unknown (null), never true or false; the reason says so.
+			attr("data.ansible_controller_runtime.unsupported", "valid", "true"),
+			attr("data.ansible_controller_runtime.unsupported", "image_present", "false"),
+			noAttr("data.ansible_controller_runtime.unsupported", "registry_reachable"),
+			attr("data.ansible_controller_runtime.unsupported", "reason", unsupportedReason),
 
 			attr("data.ansible_controller_runtime.engine_error", "valid", "true"),
 			noAttr("data.ansible_controller_runtime.engine_error", "image_present"),

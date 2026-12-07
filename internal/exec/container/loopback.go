@@ -240,6 +240,22 @@ func registryAnswered(err error) bool {
 	return false
 }
 
+// unsupportedAnswer matches the engine saying that it does not implement the distribution call, as
+// opposed to a registry answering 404 for an image. Podman's compat API registers
+// /distribution/{name}/json as compat.UnsupportedHandler, which answers HTTP 404 with the message
+// "Path <request path> is not supported" in every release from v4.0.0 to v6.1.4 (containers/podman
+// pkg/api/server/register_distribution.go and pkg/api/handlers/compat/unsupported.go; see
+// docs/experiments/06-podman-compatibility.md, addendum 3). A registry's own 404 carries the
+// registry's wording ("manifest unknown", "name unknown"), never this one.
+var unsupportedAnswer = regexp.MustCompile(`(?i)\bpath \S*/distribution/\S+ is not supported`)
+
+// isUnsupportedAnswer reports whether err is a 404 whose message is the engine's "not supported"
+// answer for the distribution call. The text alone is not enough to act on; inspectImage also
+// confirms the engine (see below).
+func isUnsupportedAnswer(err error) bool {
+	return err != nil && cerrdefs.IsNotFound(err) && unsupportedAnswer.MatchString(err.Error())
+}
+
 // ImageStatus is the engine's own view of an image reference.
 type ImageStatus struct {
 	// Present is whether the engine has the image locally.
@@ -247,11 +263,17 @@ type ImageStatus struct {
 	// RegistryChecked is true when the image is not present and the engine was asked to reach its
 	// registry.
 	RegistryChecked bool
+	// RegistryUnsupported is true when RegistryChecked is true and the engine answered that it does
+	// not support the check (Podman before v6.2.0). RegistryReachable is then false but means
+	// nothing: whether the registry is reachable is unknown, and Reason says the engine cannot check.
+	RegistryUnsupported bool
 	// RegistryReachable is whether the registry answered the engine. Any answer counts,
-	// including 401, 403 and 404; only a failure to connect or any other error does not.
+	// including 401, 403 and 404; only a failure to connect or any other error does not. Read it
+	// only when RegistryChecked is true and RegistryUnsupported is false.
 	RegistryReachable bool
-	// Reason says why the registry is not reachable (empty otherwise). For a loopback registry
-	// that the engine could not connect to it ends with the hint for the engine that answered (engineHint).
+	// Reason says why the registry is not reachable, or why the engine cannot say (empty otherwise).
+	// For a loopback registry that the engine could not connect to it ends with the hint for the
+	// engine that answered (engineHint).
 	Reason string
 }
 
@@ -279,7 +301,27 @@ func inspectImage(ctx context.Context, cli *client.Client, ref string) (ImageSta
 	st := ImageStatus{RegistryChecked: true}
 	_, err = cli.DistributionInspect(ctx, ref, client.DistributionInspectOptions{})
 	switch {
-	case err == nil, registryAnswered(err):
+	case err == nil:
+		st.RegistryReachable = true
+	case isUnsupportedAnswer(err):
+		// The message matches the engine's own "not supported" answer. Confirm with the engine
+		// identification before calling it that: only an engine that identifies as something other
+		// than Podman keeps the old reading (a registry answered 404). If the engine cannot be asked,
+		// the answer is not known to be a registry's, so it stays unknown and never true.
+		lctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), engineLookupTimeout)
+		kind, kerr := identifyEngine(lctx, cli)
+		cancel()
+		if kerr == nil && kind != EnginePodman {
+			st.RegistryReachable = true
+			break
+		}
+		who := "the engine"
+		if kerr == nil {
+			who = "Podman"
+		}
+		st.RegistryUnsupported = true
+		st.Reason = fmt.Sprintf("%s does not support the registry check for %s, so whether the registry is reachable is unknown (this says nothing about the registry). The engine answered: %v", who, ref, err)
+	case registryAnswered(err):
 		st.RegistryReachable = true
 	default:
 		st.Reason = fmt.Sprintf("the Docker Engine could not reach the registry for %s: %v", ref, err)

@@ -94,7 +94,7 @@ func (d *controllerRuntimeDataSource) Schema(_ context.Context, _ datasource.Sch
 			"os":                 schema.StringAttribute{Computed: true, MarkdownDescription: "Controller OS (`linux`, `darwin`, `windows`, ...)."},
 			"arch":               schema.StringAttribute{Computed: true, MarkdownDescription: "Controller CPU architecture."},
 			"valid":              schema.BoolAttribute{Computed: true, MarkdownDescription: "Whether runs on this target can work from this controller."},
-			"reason":             schema.StringAttribute{Computed: true, MarkdownDescription: "Why the runtime is invalid (empty when valid). When the runtime is valid, `image` is set, is not present and its registry is not reachable, it holds that reason instead, and `valid` stays true."},
+			"reason":             schema.StringAttribute{Computed: true, MarkdownDescription: "Why the runtime is invalid (empty when valid). When the runtime is valid, `image` is set, is not present and its registry is not reachable (or the engine cannot check, see `registry_reachable`), it holds that reason instead, and `valid` stays true."},
 			"engine_version":     schema.StringAttribute{Computed: true, MarkdownDescription: "Docker Engine version (`container` only; null otherwise or when unreachable)."},
 			"engine_api_version": schema.StringAttribute{Computed: true, MarkdownDescription: "Docker Engine API version (`container` only)."},
 			"engine_os":          schema.StringAttribute{Computed: true, MarkdownDescription: "Engine OS type (`linux` or `windows`; `container` only)."},
@@ -102,7 +102,9 @@ func (d *controllerRuntimeDataSource) Schema(_ context.Context, _ datasource.Sch
 			"registry_reachable": schema.BoolAttribute{
 				Computed: true,
 				MarkdownDescription: "Only when `image` is not present: whether the engine reached the image's registry. Any answer from the registry counts, including 401, 403 and 404 (the registry is there; you may just need credentials). " +
-					"Null when the image is present, `image` is not set, or the target is not `container`. When false, `reason` says why.",
+					"Null when the image is present, `image` is not set, or the target is not `container`. When false, `reason` says why. " +
+					"Also null (unknown) when the engine does not support the check: Podman's Docker-compatible API answers that its distribution inspect call is not supported (every release before v6.2.0, from source; experiment 06), " +
+					"and that answer is not a registry answering. `reason` then says the engine does not support the check; `image_present` is not affected.",
 			},
 			"lineage_plugin": schema.BoolAttribute{
 				Computed:            true,
@@ -201,7 +203,8 @@ func (d *controllerRuntimeDataSource) checkImage(ctx context.Context, m *control
 		return fmt.Sprintf("cannot ask the Docker Engine about image %s: %v", m.Image.ValueString(), err)
 	}
 	m.ImagePresent = types.BoolValue(st.Present)
-	if st.RegistryChecked {
+	// An engine that cannot do the check leaves registry_reachable null (unknown), never true or false.
+	if st.RegistryChecked && !st.RegistryUnsupported {
 		m.RegistryReachable = types.BoolValue(st.RegistryReachable)
 	}
 	return st.Reason

@@ -35,6 +35,8 @@ output "docker_engine" {
 # if not, whether it can reach the image's registry. A registry published on
 # the host's 127.0.0.1 is often unreachable for the engine (on Docker Desktop
 # the engine connects from a VM); then reason explains why and prints the fix.
+# registry_reachable is null (unknown) when the engine cannot do the check, as
+# Podman before v6.2.0 cannot; reason then says so, and image_present still works.
 data "ansible_controller_runtime" "ee" {
   execution_target = "container"
   image            = "registry.example.com/ee/base:1"
@@ -76,6 +78,6 @@ output "ee_reason" {
 - `image_present` (Boolean) Whether the engine already has `image` (`container` with `image` set; null otherwise or when the engine could not be asked).
 - `lineage_plugin` (Boolean) `local` only: whether ansible-runner's Python has the lineage plugin. Null for other targets (the EE image decides).
 - `os` (String) Controller OS (`linux`, `darwin`, `windows`, ...).
-- `reason` (String) Why the runtime is invalid (empty when valid). When the runtime is valid, `image` is set, is not present and its registry is not reachable, it holds that reason instead, and `valid` stays true.
-- `registry_reachable` (Boolean) Only when `image` is not present: whether the engine reached the image's registry. Any answer from the registry counts, including 401, 403 and 404 (the registry is there; you may just need credentials). Null when the image is present, `image` is not set, or the target is not `container`. When false, `reason` says why.
+- `reason` (String) Why the runtime is invalid (empty when valid). When the runtime is valid, `image` is set, is not present and its registry is not reachable (or the engine cannot check, see `registry_reachable`), it holds that reason instead, and `valid` stays true.
+- `registry_reachable` (Boolean) Only when `image` is not present: whether the engine reached the image's registry. Any answer from the registry counts, including 401, 403 and 404 (the registry is there; you may just need credentials). Null when the image is present, `image` is not set, or the target is not `container`. When false, `reason` says why. Also null (unknown) when the engine does not support the check: Podman's Docker-compatible API answers that its distribution inspect call is not supported (every release before v6.2.0, from source; experiment 06), and that answer is not a registry answering. `reason` then says the engine does not support the check; `image_present` is not affected.
 - `valid` (Boolean) Whether runs on this target can work from this controller.
