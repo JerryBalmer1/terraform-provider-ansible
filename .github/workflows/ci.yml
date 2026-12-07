@@ -189,14 +189,18 @@ jobs:
           TF_ACC: "1"
           ANSIBLE_ACC_E2E: "1"
           ANSIBLE_ACC_SSH: "1"
-        run: go test ./internal/provider/ -run TestAcc -count=1 -v -timeout 60m
+        run: |
+          set -o pipefail
+          go test ./internal/provider/ -run TestAcc -count=1 -v -timeout 60m 2>&1 | tee acc.log
+          bash tools/ci/no-skips.sh acc.log
 
       # TestDockerWorkerRoundTrip and TestDockerWorkerSSHKey run in the capture image.
       - name: docker build (runner capture image)
         run: docker build -t tpa-runner-capture -f internal/runner/testdata/capture/Containerfile internal/runner/testdata/capture
 
       # Same variables as `Invoke-Build Gated`. With a gate variable set, the package runs its gated
-      # tests in full; a skip would not fail go test, so the step fails on any SKIP line.
+      # tests in full; a skip would not fail go test, so the step fails on any real SKIP result line
+      # (tools/ci/no-skips.sh, which the TestAcc step above uses too).
       - name: go test (opt-in gates)
         env:
           ANSIBLE_EXEC_DOCKER_TEST: "1"
@@ -213,10 +217,7 @@ jobs:
           if [ "$rc" -ne 0 ]; then
             exit "$rc"
           fi
-          if grep -E "^[[:space:]]*--- SKIP" gated.log; then
-            echo "a gated test skipped"
-            exit 1
-          fi
+          bash tools/ci/no-skips.sh gated.log
 
   # Lane G (docs/research/00-synthesis.md; results in docs/experiments/04-podman-socket.md): runs the Exec and Runner
   # gates against Podman's Docker-compatible API socket instead of Docker, rootful and rootless.
