@@ -337,10 +337,7 @@ jobs:
           # -skip: TestDockerRegistryAuth has its own variable, which this job does not set; without
           # -skip it would skip and trip the SKIP check below.
           go test ./internal/exec/container/ -skip TestDockerRegistryAuth -count=1 -v -timeout 60m 2>&1 | tee exec.log
-          if grep -E "^[[:space:]]*--- SKIP" exec.log; then
-            echo "a gated test skipped"
-            exit 1
-          fi
+          bash tools/ci/no-skips.sh exec.log
 
       # Built with Podman, in the same storage (root's or the runner user's) the API service uses.
       - name: podman build (runner capture image)
@@ -379,10 +376,7 @@ jobs:
           echo "DOCKER_HOST=$DOCKER_HOST"
           echo "ANSIBLE_RUNNER_DOCKER_IMAGE=$ANSIBLE_RUNNER_DOCKER_IMAGE"
           go test ./internal/runner/stream/ -run Docker -count=1 -v -timeout 60m 2>&1 | tee runner.log
-          if grep -E "^[[:space:]]*--- SKIP" runner.log; then
-            echo "a gated test skipped"
-            exit 1
-          fi
+          bash tools/ci/no-skips.sh runner.log
 
       - name: podman service log
         if: always()
