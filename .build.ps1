@@ -2,7 +2,7 @@
 # GNUmakefile targets build, lint, test, docs and testacc. Adapted from terraform-provider-gns3.
 # Tasks: Build, Lint, Test (-Run) (default: all three), Sdk (vet, lint, tests and schema drift
 # for the sdk/ module; Lint and Test depend on it), Docs, Install, Validate, TestAcc (-Run,
-# -E2EImage), EEImage (-EEImageTag), Harness (-EEImageTag), Gated (-Gate, -E2EImage), Mutation
+# -E2EImage), EEImage (-EEImageTag), Harness (-EEImageTag), Gated (-Gate, -E2EImage, -LogPath), Mutation
 # (-Package, -MinEfficacy, -MutationTimeoutMinutes, -GremlinsTimeoutMinutes, -StaleMinutes), Containers (-StaleMinutes) and
 # Sweep (-StaleMinutes) for leaked test containers, ScriptTest (Pester tests of tools/sweep).
 # InvokeBuild must already be installed (Install-Module InvokeBuild -Scope CurrentUser); this
@@ -37,6 +37,12 @@ param(
     [string[]]
     $Gate = @('Exec', 'Runner', 'EEBuild', 'E2E', 'Content', 'Drift', 'Registry'),
 
+    # Gated: a file that also receives the go test output of every selected gate, each gate's output
+    # after a "== gate <Name> (...)" header line. The file is replaced at the start of the task. Empty
+    # (the default) writes no file. The console output and the pass/fail verdict are the same either way.
+    [string]
+    $LogPath = '',
+
     # Mutation: the package paths gremlins mutates, each relative to the repo root (a path covers
     # its subpackages).
     [string[]]
@@ -70,6 +76,9 @@ $GolangciLint = 'github.com/golangci/golangci-lint/v2/cmd/golangci-lint@' + (Sel
 
 # Test-container sweep functions (Remove-TestContainers, Get-TestContainer, ...).
 . (Join-Path $PSScriptRoot 'tools' 'sweep' 'Sweep.ps1')
+
+# One gate of the Gated task (Invoke-GatedGate), kept apart so Pester can test it.
+. (Join-Path $PSScriptRoot 'tools' 'gated' 'Gated.ps1')
 
 # Mutation testing, run through go run so nothing is installed.
 $Gremlins = 'github.com/go-gremlins/gremlins/cmd/gremlins@v0.7.0'
@@ -298,35 +307,19 @@ task Gated {
     }
     # A list, not an array: Use-Terraform runs the body in a child scope, where += would only change a copy.
     $failed = [System.Collections.Generic.List[string]]::new()
+    if ($LogPath) {
+        $LogPath = [IO.Path]::GetFullPath($LogPath, (Get-Location).ProviderPath)
+        $logDir = Split-Path -Parent $LogPath
+        if (-not (Test-Path -LiteralPath $logDir)) { New-Item -ItemType Directory -Path $logDir | Out-Null }
+        Set-Content -LiteralPath $LogPath -Value $null -Encoding utf8 -NoNewline
+    }
     Use-Terraform {
         foreach ($name in $gates.Keys | Where-Object { $Gate -contains $_ }) {
-            $g = $gates[$name]
-            Write-Host "== gate $name ($(($g.Env.Keys | Sort-Object) -join ', '))" -ForegroundColor Cyan
-            $saved = @{}
-            foreach ($k in $g.Env.Keys) {
-                $saved[$k] = [Environment]::GetEnvironmentVariable($k)
-                [Environment]::SetEnvironmentVariable($k, $g.Env[$k])
-            }
-            try {
-                $goArgs = @('test', $g.Pkg, '-count=1', '-v', '-timeout', '60m')
-                if ($g.Run) { $goArgs += @('-run', $g.Run) }
-                # The Exec gate leaves out the Registry test: without its own variable it would skip, and a skip fails a gate.
-                if ($g.Skip) { $goArgs += @('-skip', $g.Skip) }
-                & go @goArgs 2>&1 | Tee-Object -Variable teed | Out-Host
-                $rc = $LASTEXITCODE
-                $skipped = @($teed | Where-Object { "$_" -match '^\s*--- SKIP' })
-                if ($rc -ne 0) {
-                    $failed.Add("$name (exit $rc)")
-                }
-                elseif ($skipped) {
-                    $failed.Add("$name (skipped: $((($skipped | ForEach-Object { "$_".Trim() }) -join '; ')))")
-                }
-            }
-            finally {
-                foreach ($k in $saved.Keys) { [Environment]::SetEnvironmentVariable($k, $saved[$k]) }
-            }
+            $why = Invoke-GatedGate -Name $name -Gate $gates[$name] -LogPath $LogPath
+            if ($why) { $failed.Add($why) }
         }
     }
+    if ($LogPath) { Write-Host "go test output written to $LogPath" }
     if ($failed.Count) { throw "gated tests failed: $($failed -join ', ')" }
     Write-Host "gated tests pass: $($Gate -join ', ')." -ForegroundColor Green
 }
@@ -480,7 +473,7 @@ task Sweep {
     Remove-TestContainers -Before $null -MaxAgeMinutes $StaleMinutes
 }
 
-# Pester 5 tests of tools/sweep/Sweep.ps1; they need no Docker.
+# Pester 5 tests of tools/sweep/Sweep.ps1 and tools/gated/Gated.ps1; they need no Docker.
 task ScriptTest {
     Invoke-Native pwsh '-NoProfile', '-File', (Join-Path $PSScriptRoot 'tools' 'sweep' 'run-tests.ps1')
 }
