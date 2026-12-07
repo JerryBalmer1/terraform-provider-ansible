@@ -304,6 +304,25 @@ jobs:
           "${P[@]}" --version
           "${P[@]}" info
 
+      # The Registry gate pushes to a plain-HTTP registry on 127.0.0.1. Docker treats 127.0.0.0/8 as
+      # insecure by default; Podman does not (run 47877620239: "http: server gave HTTP response to
+      # HTTPS client"), and the compat push API has no TLS option. So the one port the gate is told
+      # to use (ANSIBLE_EXEC_REGISTRY_TEST_PORT below) is declared insecure in a registries.conf.d
+      # drop-in, which adds to the system file instead of replacing it. Written before the service
+      # starts. That the service honours the drop-in is an expectation, not a measured fact.
+      - name: allow the test registry port (registries.conf.d)
+        run: |
+          conf='[[registry]]
+          location = "127.0.0.1:5077"
+          insecure = true'
+          if [ "$PODMAN_MODE" = rootful ]; then
+            sudo install -d /etc/containers/registries.conf.d
+            printf '%s\n' "$conf" | sed 's/^ *//' | sudo tee /etc/containers/registries.conf.d/99-tpa-registry.conf
+          else
+            mkdir -p "$HOME/.config/containers/registries.conf.d"
+            printf '%s\n' "$conf" | sed 's/^ *//' | tee "$HOME/.config/containers/registries.conf.d/99-tpa-registry.conf"
+          fi
+
       # Rootful: the service runs as root. The socket sits in a directory the runner user owns
       # (/run/tpa-podman), and once it exists it is chowned to the runner user, so the docker CLI
       # and the Go client, both running as the runner user, can open it without sudo.
@@ -391,8 +410,10 @@ jobs:
           bash tools/ci/no-skips.sh runner.log
 
       # The EE image the ee job built (same artifact the acceptance job loads), put into Podman's
-      # storage. `docker save` output loads with `podman load`; the image lands as
-      # localhost/tfansible-test-ee:dev, which is the name the gates below are given.
+      # storage. `docker save` output loads with `podman load`, but the image keeps the name Docker
+      # gave it and lands as docker.io/library/tfansible-test-ee:dev (run 47877620239, "Loaded image:"
+      # line; `localhost/tfansible-test-ee:dev` was "image not known"), so it is tagged with the
+      # localhost/ name the gates below are given.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: always()
         with:
@@ -404,6 +425,7 @@ jobs:
           P=(podman)
           if [ "$PODMAN_MODE" = rootful ]; then P=(sudo podman); fi
           gunzip -c tfansible-test-ee.tar.gz | "${P[@]}" load
+          "${P[@]}" tag docker.io/library/tfansible-test-ee:dev localhost/tfansible-test-ee:dev
           "${P[@]}" image inspect --format '{{.Id}}' localhost/tfansible-test-ee:dev
 
       - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
@@ -466,11 +488,14 @@ jobs:
           bash tools/ci/no-skips.sh ssh.log
 
       # Registry: password-protected registry:2.8.3 published on a fixed 127.0.0.1 port (above 1024,
-      # so rootless needs no sysctl), then pull and push through the engine.
+      # so rootless needs no sysctl), then pull and push through the engine. The port is fixed so the
+      # registries.conf.d drop-in can name it.
       - name: go test (Registry gate)
         if: always()
         env:
           ANSIBLE_EXEC_REGISTRY_TEST: "1"
+          # The port declared insecure in the registries.conf.d step above.
+          ANSIBLE_EXEC_REGISTRY_TEST_PORT: "5077"
         run: |
           set -o pipefail
           go test ./internal/exec/container/ -run TestDockerRegistryAuth -count=1 -v -timeout 30m 2>&1 | tee registry.log

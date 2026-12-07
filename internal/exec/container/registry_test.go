@@ -112,7 +112,15 @@ func startRegistry(t *testing.T, cli *client.Client, user, pass string) string {
 	// the engine, which does the push and pull, can only dial the second: connection refused on
 	// 127.0.0.1:<port from docker port>. A fixed port has the same number on both sides. See
 	// docs/experiments/05-docker-desktop-published-ports.md.
-	hostPort := freeLoopbackPort(t)
+	//
+	// ANSIBLE_EXEC_REGISTRY_TEST_PORT pins the port instead. Podman does not treat 127.0.0.0/8 as
+	// insecure the way Docker does (CI run 47877620239: "http: server gave HTTP response to HTTPS
+	// client"), and its compat push has no TLS option, so the CI Podman jobs name one port in a
+	// registries.conf.d drop-in and the test has to use that port.
+	hostPort := os.Getenv("ANSIBLE_EXEC_REGISTRY_TEST_PORT")
+	if hostPort == "" {
+		hostPort = freeLoopbackPort(t)
+	}
 	port := network.MustParsePort("5000/tcp")
 	created, err := cli.ContainerCreate(ctx, client.ContainerCreateOptions{
 		Image: registryImage,

@@ -18,6 +18,17 @@ import (
 // ANSIBLE_EE_BUILD=1. Needs docker and network access
 // (registry.access.redhat.com, PyPI, Galaxy, GitHub releases, PSGallery).
 // Takes several minutes.
+// buildProgressArgs is the progress flag for `docker build`. `--progress=plain` belongs to BuildKit;
+// the classic builder, which the Podman CI jobs select with DOCKER_BUILDKIT=0 because Podman's
+// compat API has no BuildKit endpoint, rejects it with "unknown flag: --progress" (CI run
+// 47877620239). It only changes how the log is printed, so it is left out in that case.
+func buildProgressArgs() []string {
+	if os.Getenv("DOCKER_BUILDKIT") == "0" {
+		return nil
+	}
+	return []string{"--progress=plain"}
+}
+
 func TestExecutionEnvironmentDockerBuild(t *testing.T) {
 	if os.Getenv("ANSIBLE_EE_BUILD") == "" {
 		t.Skip("set ANSIBLE_EE_BUILD=1 to build an EE image with docker")
@@ -78,7 +89,7 @@ tf_lineage_standin = "tf_lineage_standin"
 		}
 		return string(out)
 	}
-	t.Logf("build:\n%s", run("build", "--progress=plain", "-f", filepath.Join(dir, "Containerfile"), "-t", tag, dir))
+	t.Logf("build:\n%s", run(append(append([]string{"build"}, buildProgressArgs()...), "-f", filepath.Join(dir, "Containerfile"), "-t", tag, dir)...))
 	t.Cleanup(func() { _ = exec.Command("docker", "image", "rm", "-f", tag).Run() })
 
 	probe := `set -e

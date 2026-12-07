@@ -163,6 +163,8 @@ What would be needed to run the eight gates locally against Podman:
 
 ## Proposed work list
 
+(Written before the first run of the widened jobs. Superseded by the reordered list in "Addendum: run 47877620239"; kept as written.)
+
 Each item ships alone. "Gate" is what proves it. "Mode" is rootful, rootless or both. Items 1-3 are read-the-run items and should come first; the order after them follows how much each unblocks.
 
 | # | Change | Gate that proves it | Mode |
@@ -189,3 +191,176 @@ Each item ships alone. "Gate" is what proves it. "Mode" is rootful, rootless or 
 | R3 | `short-name-mode = "enforcing"` (RHEL default is not established here): unqualified image names fail without a TTY; qualify every image the tests use and document the requirement for `target.container.image` | Exec, Registry, SSH, E2E | both |
 | R4 | The provider's own behaviour on the Podman that RHEL ships (version not established here): re-run Exec and Runner on that version before saying "tested" | Exec, Runner | both |
 | R5 | FIPS, system-wide `registries.conf` and `policy.json` signature policy, and subuid/subgid ranges on enterprise hosts | Registry, Exec | rootless mostly |
+
+## Addendum: run 47877620239 (first run of the widened podman jobs)
+
+Run 47877620239, commit 7e6a056 ("CI: podman jobs run all eight gates; add experiment 06 Podman compatibility inventory"), started 2026-12-07 17:20:51 UTC, read after it completed. The predictions above are left as written. Job logs: `temp\podman-rootful-run-47877620239.log` (job 146834621578) and `temp\podman-rootless-run-47877620239.log` (job 146834621675), not committed. Result lines were counted from the real `--- PASS/FAIL/SKIP:` lines inside each gate step's own output. No `--- SKIP` line appears in either log and `no-skips.sh` never printed "a gated test skipped".
+
+### The other jobs
+
+| Job | Conclusion |
+|---|---|
+| test (terraform 1.16.x) | success |
+| test (terraform latest) | success |
+| test EE image and tfansible.harness | success |
+| acceptance (terraform latest) | success (unaffected: it did not need the podman jobs and its steps are unchanged) |
+| podman rootful (all gates) | failure (`continue-on-error`) |
+| podman rootless (all gates) | failure (`continue-on-error`) |
+| workflow run | success, because both podman jobs are `continue-on-error` |
+
+### Per step
+
+Steps are the job's step names; "go test ran" says whether go test produced result lines.
+
+| Step | Rootful | Rootless | go test ran | Result lines (both legs unless noted) |
+|---|---|---|---|---|
+| Exec | success, 23 s | success, 22 s | yes | 45 top-level and 33 sub-test PASS (the same figure in both legs; includes the fake-engine tests, as in experiment 04), 0 FAIL, 0 SKIP |
+| Runner | success, 6 s | success, 5 s | yes | 3 top-level and 2 sub-test PASS |
+| `podman load (EE image)` | **failure**, 22 s | **failure**, 20 s | n/a (setup) | see below |
+| EEBuild | failure, 24 s | failure, 22 s | yes, one test | `--- FAIL: TestExecutionEnvironmentDockerBuild` (2.2 s, 3.2 s rootless) |
+| E2E | failure, 2 s | failure, 1 s | yes, one test | `--- FAIL: TestAccEndToEndBuildRunReadBack` (0.62 s rootful) |
+| Content | success, 2 s | success, 3 s | yes | `--- PASS: TestNetwork` (1.47 s rootful) |
+| Drift | success, 8 s | failure, 7 s | yes | rootful: PASS `TestDriftOutputUsable` (2.71 s), PASS `TestDrift` (4.69 s). Rootless: FAIL both (2.35 s, 4.21 s) |
+| SSH | failure, 18 s | failure, 16 s | yes, one test | `--- FAIL: TestAccSSHTargetsE2E` (17.67 s rootful) |
+| Registry | failure, 3 s | failure, 3 s | yes, one test | `--- FAIL: TestDockerRegistryAuth` (2.60 s rootful, 2.86 s rootless) |
+
+### Failing lines
+
+**Setup, before any gate: `podman load (EE image)`** (both legs; a workflow problem, not a gate result). The artifact downloaded and the load worked, then the inspect of the name the workflow expected failed:
+
+```
+Loaded image: docker.io/library/tfansible-test-ee:dev
+Error: localhost/tfansible-test-ee:dev: image not known
+##[error]Process completed with exit code 125.
+```
+
+`podman load` keeps the name `docker save` wrote. My comment in the workflow said it would land as `localhost/...`; that was a guess and it was wrong. The step ended the SSH gate's image (see SSH).
+
+**EEBuild and E2E** (both legs, identical text):
+
+```
+docker build --progress=plain -f .../ctx/Containerfile -t tfpa-ee-buildtest:c4a9cd147b7f .../ctx: exit status 125
+DEPRECATED: The legacy builder is deprecated and will be removed in a future release.
+            BuildKit is currently disabled; enable it by removing the DOCKER_BUILDKIT=0
+            environment-variable.
+unknown flag: --progress
+```
+
+E2E: `Step 1/3 error: Check failed: Check 2/2 error: docker build: exit status 125` with the same body. The docker CLI rejected the test's own flag before contacting Podman: `--progress` is a BuildKit flag and the CI job had selected the classic builder with `DOCKER_BUILDKIT=0`. Neither gate reached the image build, the container run or the short-name question.
+
+**Drift, rootless only:**
+
+```
+TestDriftOutputUsable: testing.go:1369: TempDir RemoveAll cleanup: unlinkat .../out/c/_build/exclude-collections.txt: permission denied
+TestDrift: testing.go:1369: TempDir RemoveAll cleanup: unlinkat .../out/minimal/orig/Containerfile: permission denied
+```
+
+`TestDrift` printed `docker output:` with `Complete! The build context can be found at ...` for all five cases before it failed, so its own checks ran and the failure is the cleanup. Rootful passed both tests unchanged.
+
+**SSH** (both legs):
+
+```
+Run acc-ssh-6fd633fc (worker exit code -1): container target: pull image
+localhost/tfansible-test-ee:dev: Error response from daemon: {"message":"connection refused"}.
+Hint: the Docker Engine tried to connect to localhost, the registry address in the image name, and the connection was refused. ...
+On Docker Desktop that network is a VM ...
+```
+
+Podman service log, rootful: `Trying to pull localhost/tfansible-test-ee:dev... Failed, retrying in 1s ... initializing source docker://localhost/tfansible-test-ee:dev: pinging container registry localhost: Get "https://localhost/v2/": dial tcp [::1]:443: connect: connection refused`. The image was missing locally (see the load failure), so the provider's `ImageInspect` missed, it pulled, and Podman treated `localhost` as a registry host. The test cleanup proof passed (nothing left behind). The step never reached the network, sshd or name resolution.
+
+**Registry** (both legs):
+
+```
+registry_test.go:229: push 127.0.0.1:37345/tpa-registry-test/busybox:1.37: Error response from daemon:
+{"errorDetail":{"message":"trying to reuse blob sha256:5a9bfd99... at destination: pinging container registry 127.0.0.1:37345:
+Get \"https://127.0.0.1:37345/v2/\": http: server gave HTTP response to HTTPS client"}, ...
+```
+
+The first step of the test that talks to its own registry, the test's own `ImagePush`, failed: Podman used HTTPS against a plain-HTTP registry on `127.0.0.1`. The provider's `Target` was never reached.
+
+### Comparison with the predictions
+
+| Step | Rootful predicted | Rootful actual | Rootless predicted | Rootless actual |
+|---|---|---|---|---|
+| Exec | pass | pass | pass | pass |
+| Runner | pass | pass | pass | pass |
+| Content | pass | pass | pass | pass |
+| EEBuild | pass (medium) | **fail** (workflow plus test flag, before the build) | pass (medium) | **fail** (same) |
+| Drift | pass (medium) | pass | **fail** (medium-high) | **fail**, as predicted, same mechanism |
+| Registry | uncertain, leaning fail | fail (insecure-registry default) | uncertain, leaning fail | fail (same) |
+| E2E | uncertain, leaning fail | fail, **for a different reason** (flag; never reached short names) | uncertain, leaning fail | fail, different reason |
+| SSH | uncertain | fail, **for a different reason** (image name from `podman load`; never reached DNS) | uncertain | fail, different reason |
+
+Right: Exec, Runner, Content, Drift rootful and rootless, and the direction of Registry. Wrong or unsettled: EEBuild (predicted pass), and the reasons for E2E and SSH. The two things the E2E and SSH predictions were really about, bare-name resolution for a locally built image and DNS between containers, are still unmeasured: both gates failed earlier.
+
+What the inventory got wrong:
+
+- Item 20 listed `--progress` as "untested" and the EEBuild prediction named it as a risk, but the workflow set `DOCKER_BUILDKIT=0` anyway. Setting it was my decision and it caused the failure: the CLI never reaches Podman with a flag the classic builder does not have. The inventory should have said "`--progress` is invalid with `DOCKER_BUILDKIT=0`", which is documented docker CLI behaviour I did not check.
+- Item 13 said Podman's treatment of 127.0.0.0/8 was unread. Measured: Podman 4.9.3 does not treat it as insecure by default (the push got an HTTP answer to an HTTPS request).
+- The workflow comment on `podman load` was wrong about the resulting name (new item 26).
+- Item 10 said the Docker Desktop hint "would be wrong text, not a wrong decision". Observed: it was printed on Podman for a missing local image whose name begins `localhost/`.
+- Item 21 was right, with one more fact: the container's own work completes under rootless; only the host-side cleanup fails.
+
+### Classification
+
+| Failure | Class | Inventory item |
+|---|---|---|
+| `podman load` name | workflow setup | 26 (new) |
+| `unknown flag: --progress` in EEBuild and E2E | test assumes Docker (BuildKit flag), triggered by the workflow's `DOCKER_BUILDKIT=0` | 20 |
+| Drift rootless cleanup | test assumes Docker (chown to the host uid; rootful and Docker Linux keep host ids, rootless does not) | 21 |
+| Registry push over HTTPS | Podman behaviour that needs deciding (no insecure default for 127.0.0.0/8, and the compat API has no TLS option), met by a test that assumes Docker's default | 13 |
+| SSH pull of `localhost/...` and the Docker Desktop hint | cause: workflow setup (26); the hint text on Podman is provider-assumes-Docker | 26 (new), 10 (confirmed) |
+| Missing local `localhost/` image becomes a pull from a registry named `localhost` | provider assumes Docker's behaviour for a miss; Podman needs deciding | 27 (new) |
+
+New inventory items:
+
+| # | Where | Assumes | Podman rootful / rootless | How known |
+|---|---|---|---|---|
+| 26 | [ci.yml](../../.github/workflows/ci.yml) `podman load` step | An image saved by Docker loads under a `localhost/` name | It keeps its Docker name, `docker.io/library/tfansible-test-ee:dev`, rootful and rootless | Measured, run 47877620239, both legs |
+| 27 | [container.go:166-190](../../internal/exec/container/container.go) `ensureImage`, [loopback.go:23-32](../../internal/exec/container/loopback.go) `registryOf` | A reference whose first component is `localhost` is a registry; a local-image miss goes straight to a pull | Podman 4.9.3 pulled from `https://localhost/v2/` (port 443) and was refused, producing the same error and the Docker Desktop hint. Whether Podman would have found the image under another name was not tested | Measured (SSH step), both legs |
+
+Update to item 10: measured on Podman 4.9.3, the hint text ("On Docker Desktop that network is a VM", `docker run -d --name registry ...`) was printed for a Podman pull failure. Update to item 11: Podman's error body for a refused connection is `{"message":"connection refused"}`, which matches `connectionFailure`; wording for 401 and "no credentials" is still uncaptured because the Registry test stopped at its first push.
+
+### What was fixed in this change (not provider code)
+
+| Failure | Fix | File |
+|---|---|---|
+| `podman load` name | `podman tag docker.io/library/tfansible-test-ee:dev localhost/tfansible-test-ee:dev` after the load | `.github/workflows/ci.yml` |
+| `--progress` with the classic builder | The two tests pass `--progress=plain` only when `DOCKER_BUILDKIT` is not `0` (`buildProgressArgs`); the build and everything the tests assert is unchanged, and no skip was added | `internal/provider/execution_environment_build_test.go`, `internal/provider/acceptance_e2e_test.go` |
+| Drift rootless | The trap runs `chown` only when `/work` looks owned by `HOST_UID` from inside the container; `chmod` still always runs | `internal/builder/builder_test.go` |
+| Registry insecure default | The test takes an optional `ANSIBLE_EXEC_REGISTRY_TEST_PORT` (unset: a free port as before); the Podman jobs set it to 5077 and declare `127.0.0.1:5077` insecure in a `registries.conf.d` drop-in written before the service starts | `internal/exec/container/registry_test.go`, `.github/workflows/ci.yml` |
+
+None of these has been run on Podman. The Drift fix was not run anywhere: `Invoke-Build` does not run the gated tests, and the trap only runs in a Linux container. That Podman honours the drop-in for the compat push and pull is an expectation. If the Registry step still fails with the same error, the drop-in is not being honoured by the service and the next step is to try `podman system service` restarted after the file is written or the Podman-level `containers.conf`; do not change the provider.
+
+### Provider-assumes-Docker: proposed changes, not made
+
+| Change | Files | Gate step that proves it |
+|---|---|---|
+| Name the engine in `LoopbackHint` and the pull error: show the Docker Desktop paragraph and the `docker run` fix only when the engine is Docker Desktop (from `Probe`'s engine name, which `ServerVersion` returns); for Podman and other engines say the engine could not reach the registry address | `internal/exec/container/loopback.go`, `container.go` (`pullError`), `internal/provider/controller_runtime_data_source.go:149-155`, `loopback_test.go` | SSH step when the image is missing (it printed the wrong hint), and the Registry step's pull-failure cases |
+| When the engine is Podman and an image reference is `localhost/...` and not present, say "the image is not on the engine; load or build it with this name" instead of a registry-connection hint | `container.go` (`ensureImage`, `pullError`), `loopback.go` (`registryOf` stays; the hint branch changes) | SSH step with the load fix removed (negative case) or a new unit case |
+| Capture Podman's wording for 401, "no credentials" and unreachable registries and extend `registryAnswerText` / `connectionFailure` | `internal/exec/container/loopback.go` and its tests | Registry step (needs the push to succeed first) |
+
+### Work list, reordered from measured results
+
+Ranked by how many gate steps (rootful plus rootless legs counted separately) the item unblocks or settles. "Mode" is where it applies.
+
+| # | Change | Gate step that proves it | Mode | Why here |
+|---|---|---|---|---|
+| 1 | Push this change and read the next run | EEBuild, E2E, SSH, Registry, Drift rootless | both | Six of the nine failing gate steps (EEBuild, E2E and SSH, in both modes) never reached the code they test, and the fixes for the rest are untested; the E2E short-name question and the SSH DNS question cannot be answered until then |
+| 2 | Registry decision: if the drop-in works, document that Podman users must list their plain-HTTP registry in `registries.conf`; if it does not, decide between a Podman-specific CI step and giving up the Registry gate on Podman. The provider cannot request insecure pulls: the compat pull route has no `tlsVerify` | Registry | both | Blocks 2 steps and decides whether `registry_auth` can be called tested on Podman |
+| 3 | Engine-aware hint text (above) | SSH (negative case), Registry | both | Wrong guidance was shown to a user in 2 steps; it is the only provider behaviour seen failing |
+| 4 | Image-miss handling for `localhost/` names (above) | SSH, E2E | both | Needed if E2E or SSH show bare or `localhost/` names failing after item 1 |
+| 5 | Capture Podman's registry error wording and extend the matched strings | Registry | both | Waits on item 2 |
+| 6 | Tests pick the container CLI (`ANSIBLE_TEST_CONTAINER_CLI`, default `docker`) and `.build.ps1`/`Gated.ps1` pass it | Runner, E2E, EEBuild, SSH, Drift | both | Not measured as failing; needed to run the gates on a host with only `podman` |
+| 7 | Sweep against any Docker-compatible socket; check the inspect JSON on Podman | `Invoke-Build ScriptTest` plus a sweep after a gate run | both | Untested only |
+| 8 | Document the Podman socket paths and the `DOCKER_HOST`/`engine_host` setup; keep the "tested" sentence to what is measured | docs drift check | both | |
+| 9 | Decide whether the inventory `docker` connection type needs a Podman sibling | none yet | both | Product decision |
+| 10 | Gates on `podman machine` (needs Podman installed locally; not done, per the owner) | all eight, locally | VM | Not in scope while CI on Linux is the test bed |
+
+Item 1 of the earlier list (Drift ownership) is done in this change, pending item 1 above.
+
+First work item: **1, push this change and read the next run.** Three gates in both legs failed before running what they exist to test, and the workflow and test fixes for them, plus the Drift and Registry fixes, exist only on this machine. Until they run, every other item is ranked on a failure that was not the gate's own.
+
+### RHEL and SELinux items (required before version 1, not in scope now)
+
+Unchanged from the section above. This run adds nothing to it: SELinux was off on the runner.

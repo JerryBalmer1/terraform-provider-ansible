@@ -96,8 +96,9 @@ data "ansible_run" "r" {
 			Check: resource.ComposeAggregateTestCheckFunc(
 				resource.TestCheckResourceAttrSet("ansible_execution_environment.ee", "context_sha256"),
 				func(*terraform.State) error {
-					out, err := exec.Command("docker", "build", "--progress=plain",
-						"-f", filepath.Join(ctxDir, "Containerfile"), "-t", tag, ctxDir).CombinedOutput()
+					args := append(append([]string{"build"}, buildProgressArgs()...),
+						"-f", filepath.Join(ctxDir, "Containerfile"), "-t", tag, ctxDir)
+					out, err := exec.Command("docker", args...).CombinedOutput()
 					if err != nil {
 						return fmt.Errorf("docker build: %w\n%s", err, tail(out, 4000))
 					}

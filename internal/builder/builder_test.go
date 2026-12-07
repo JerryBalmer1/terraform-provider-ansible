@@ -176,7 +176,14 @@ func TestRoundTrip(t *testing.T) {
 // Desktop maps ownership and mode, so this never showed up there. The trap
 // hands /work/out to the invoking user and makes it readable, also when the
 // script fails half way.
-const driftOwnershipTrap = `trap '[ -d /work/out ] && [ -n "$HOST_UID" ] && chown -R "$HOST_UID:$HOST_GID" /work/out; [ -d /work/out ] && chmod -R u+rwX,go+rX /work/out; true' EXIT
+//
+// The chown only runs when /work looks owned by HOST_UID from inside the container, that is when
+// the bind mount keeps host ids (Docker on Linux, rootful Podman). Under rootless Podman the host
+// user is container root, so /work appears owned by 0, everything the container wrote already
+// belongs to the host user, and chown to HOST_UID would hand the files to a sub-uid the host user
+// cannot remove (CI run 47877620239, rootless: "unlinkat ...: permission denied"). The chmod runs
+// in every case.
+const driftOwnershipTrap = `trap '[ -d /work/out ] && [ -n "$HOST_UID" ] && [ "$(stat -c %u /work)" = "$HOST_UID" ] && chown -R "$HOST_UID:$HOST_GID" /work/out; [ -d /work/out ] && chmod -R u+rwX,go+rX /work/out; true' EXIT
 `
 
 // driftDocker returns the docker run of script (a path under /work) in the drift
