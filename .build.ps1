@@ -29,11 +29,13 @@ param(
 
     # Gated: which opt-in test sets to run. Exec (ANSIBLE_EXEC_DOCKER_TEST), Runner
     # (ANSIBLE_RUNNER_DOCKER_TEST), EEBuild (ANSIBLE_EE_BUILD), E2E (ANSIBLE_ACC_E2E, TF_ACC),
-    # Content (CONTENT_NETWORK), Drift (ANSIBLE_BUILDER_DRIFT) and SSH (ANSIBLE_ACC_SSH, which also
+    # Content (CONTENT_NETWORK), Drift (ANSIBLE_BUILDER_DRIFT), Registry (ANSIBLE_EXEC_REGISTRY_TEST,
+    # authenticated registry pull; it publishes its registry on a fixed port, which Docker Desktop
+    # needs: docs/experiments/05-docker-desktop-published-ports.md) and SSH (ANSIBLE_ACC_SSH, which also
     # needs an EE image: -E2EImage, else -EEImageTag). SSH is opt-in: not in the default list.
-    [ValidateSet('Exec', 'Runner', 'EEBuild', 'E2E', 'Content', 'Drift', 'SSH')]
+    [ValidateSet('Exec', 'Runner', 'EEBuild', 'E2E', 'Content', 'Drift', 'SSH', 'Registry')]
     [string[]]
-    $Gate = @('Exec', 'Runner', 'EEBuild', 'E2E', 'Content', 'Drift'),
+    $Gate = @('Exec', 'Runner', 'EEBuild', 'E2E', 'Content', 'Drift', 'Registry'),
 
     # Mutation: the package paths gremlins mutates, each relative to the repo root (a path covers
     # its subpackages).
@@ -285,12 +287,13 @@ task TestAcc {
 task Gated {
     $image = if ($E2EImage) { $E2EImage } else { $EEImageTag }
     $gates = [ordered]@{
-        Exec    = @{ Env = @{ ANSIBLE_EXEC_DOCKER_TEST = '1' }; Pkg = './internal/exec/container/'; Run = '' }
+        Exec    = @{ Env = @{ ANSIBLE_EXEC_DOCKER_TEST = '1' }; Pkg = './internal/exec/container/'; Run = ''; Skip = 'TestDockerRegistryAuth' }
         Runner  = @{ Env = @{ ANSIBLE_RUNNER_DOCKER_TEST = '1' }; Pkg = './internal/runner/stream/'; Run = 'Docker' }
         EEBuild = @{ Env = @{ ANSIBLE_EE_BUILD = '1' }; Pkg = './internal/provider/'; Run = 'TestExecutionEnvironmentDockerBuild' }
         E2E     = @{ Env = @{ ANSIBLE_ACC_E2E = '1'; TF_ACC = '1' }; Pkg = './internal/provider/'; Run = 'TestAccEndToEndBuildRunReadBack' }
         Content = @{ Env = @{ CONTENT_NETWORK = '1' }; Pkg = './internal/content/'; Run = 'TestNetwork' }
         Drift   = @{ Env = @{ ANSIBLE_BUILDER_DRIFT = '1' }; Pkg = './internal/builder/'; Run = 'TestDrift' }
+        Registry = @{ Env = @{ ANSIBLE_EXEC_REGISTRY_TEST = '1' }; Pkg = './internal/exec/container/'; Run = 'TestDockerRegistryAuth' }
         SSH     = @{ Env = @{ ANSIBLE_ACC_SSH = '1'; ANSIBLE_E2E_IMAGE = $image }; Pkg = './internal/provider/'; Run = 'TestAccSSHTargetsE2E' }
     }
     $failed = @()
@@ -306,6 +309,8 @@ task Gated {
             try {
                 $goArgs = @('test', $g.Pkg, '-count=1', '-v', '-timeout', '60m')
                 if ($g.Run) { $goArgs += @('-run', $g.Run) }
+                # The Exec gate leaves out the Registry test: without its own variable it would skip, and a skip fails a gate.
+                if ($g.Skip) { $goArgs += @('-skip', $g.Skip) }
                 & go @goArgs 2>&1 | Tee-Object -Variable teed | Out-Host
                 $rc = $LASTEXITCODE
                 $skipped = @($teed | Where-Object { "$_" -match '^\s*--- SKIP' })

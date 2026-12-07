@@ -140,3 +140,100 @@ func TestAccControllerRuntime_planRejections(t *testing.T) {
 		})
 	}
 }
+
+// image: the engine's own view of an image, through the inspectImage seam.
+func TestAccControllerRuntime_image(t *testing.T) {
+	const loopbackReason = "the Docker Engine could not reach the registry for 127.0.0.1:59007/x:1: connection refused\n\nHint: example hint"
+	var asked []string
+	saved := inspectImage
+	t.Cleanup(func() { inspectImage = saved })
+	inspectImage = func(_ context.Context, host, ref string) (container.ImageStatus, error) {
+		asked = append(asked, ref)
+		switch ref {
+		case "present.example/x:1":
+			return container.ImageStatus{Present: true}, nil
+		case "answers.example/x:1":
+			return container.ImageStatus{RegistryChecked: true, RegistryReachable: true}, nil
+		case "127.0.0.1:59007/x:1":
+			return container.ImageStatus{RegistryChecked: true, Reason: loopbackReason}, nil
+		}
+		return container.ImageStatus{}, errors.New("engine says no")
+	}
+	withRunDeps(t, func(d *runDeps) {
+		d.goos = "linux"
+		d.probeEngine = func(_ context.Context, host string) (container.EngineInfo, error) {
+			os := "linux"
+			if host == "tcp://windows:1" {
+				os = "windows"
+			}
+			return container.EngineInfo{Version: "29.5.3", APIVersion: "1.54", OS: os}, nil
+		}
+	})
+	attr := resource.TestCheckResourceAttr
+	noAttr := resource.TestCheckNoResourceAttr
+	const cfg = `
+data "ansible_controller_runtime" "no_image" { execution_target = "container" }
+data "ansible_controller_runtime" "present" {
+  execution_target = "container"
+  image            = "present.example/x:1"
+}
+data "ansible_controller_runtime" "answers" {
+  execution_target = "container"
+  image            = "answers.example/x:1"
+}
+data "ansible_controller_runtime" "loopback" {
+  execution_target = "container"
+  image            = "127.0.0.1:59007/x:1"
+}
+data "ansible_controller_runtime" "engine_error" {
+  execution_target = "container"
+  image            = "broken.example/x:1"
+}
+data "ansible_controller_runtime" "windows" {
+  execution_target = "container"
+  engine_host      = "tcp://windows:1"
+  image            = "never-asked.example/x:1"
+}
+data "ansible_controller_runtime" "receptor" {
+  execution_target = "receptor"
+  image            = "ignored.example/x:1"
+}
+`
+	resource.UnitTest(t, runTestCase(resource.TestStep{
+		Config: cfg,
+		Check: resource.ComposeAggregateTestCheckFunc(
+			noAttr("data.ansible_controller_runtime.no_image", "image_present"),
+			noAttr("data.ansible_controller_runtime.no_image", "registry_reachable"),
+
+			attr("data.ansible_controller_runtime.present", "valid", "true"),
+			attr("data.ansible_controller_runtime.present", "image_present", "true"),
+			noAttr("data.ansible_controller_runtime.present", "registry_reachable"),
+			attr("data.ansible_controller_runtime.present", "reason", ""),
+
+			attr("data.ansible_controller_runtime.answers", "image_present", "false"),
+			attr("data.ansible_controller_runtime.answers", "registry_reachable", "true"),
+			attr("data.ansible_controller_runtime.answers", "reason", ""),
+
+			attr("data.ansible_controller_runtime.loopback", "valid", "true"),
+			attr("data.ansible_controller_runtime.loopback", "image_present", "false"),
+			attr("data.ansible_controller_runtime.loopback", "registry_reachable", "false"),
+			attr("data.ansible_controller_runtime.loopback", "reason", loopbackReason),
+
+			attr("data.ansible_controller_runtime.engine_error", "valid", "true"),
+			noAttr("data.ansible_controller_runtime.engine_error", "image_present"),
+			noAttr("data.ansible_controller_runtime.engine_error", "registry_reachable"),
+			resource.TestMatchResourceAttr("data.ansible_controller_runtime.engine_error", "reason", regexp.MustCompile(`^cannot ask the Docker Engine about image broken.example/x:1: engine says no$`)),
+
+			attr("data.ansible_controller_runtime.windows", "valid", "false"),
+			noAttr("data.ansible_controller_runtime.windows", "image_present"),
+
+			attr("data.ansible_controller_runtime.receptor", "valid", "false"),
+			noAttr("data.ansible_controller_runtime.receptor", "image_present"),
+		),
+	}))
+	for _, ref := range asked {
+		if ref == "never-asked.example/x:1" || ref == "ignored.example/x:1" {
+			t.Errorf("the engine was asked about %s, which the target or the engine rules out", ref)
+		}
+	}
+}

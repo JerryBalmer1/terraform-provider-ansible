@@ -204,11 +204,21 @@ func (a *RegistryAuth) leaks(text string) bool {
 // pullError builds the pull failure without the registry password, which an
 // engine or registry message could echo back. Only the text is rewritten when
 // there is a secret to hide, so errors.Is/As keep working through %w otherwise.
+//
+// When the registry is on the loopback and the engine could not connect to it, the message
+// carries LoopbackHint after a blank line. The hint goes through the same redaction.
 func (t *Target) pullError(ref string, err error) error {
+	hint := t.RegistryAuth.redact(LoopbackHint(ref, err))
 	if t.RegistryAuth == nil || t.RegistryAuth.Password == "" || !t.RegistryAuth.leaks(err.Error()) {
-		return fmt.Errorf("container target: pull image %s: %w", ref, err)
+		if hint == "" {
+			return fmt.Errorf("container target: pull image %s: %w", ref, err)
+		}
+		return fmt.Errorf("container target: pull image %s: %w\n\n%s", ref, err, hint)
 	}
 	msg := fmt.Sprintf("container target: pull image %s: %v", ref, err)
+	if hint != "" {
+		msg += "\n\n" + hint
+	}
 	if h, herr := t.RegistryAuth.header(); herr == nil {
 		msg = strings.ReplaceAll(msg, h, "***")
 	}

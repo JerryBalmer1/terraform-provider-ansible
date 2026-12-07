@@ -1023,6 +1023,14 @@ func (a *playbookRunAction) report(ctx context.Context, p *runPlan, res stream.R
 	case ctx.Err() != nil:
 		resp.Diagnostics.AddError("Playbook run cancelled", fmt.Sprintf("Run %s was cancelled: %v. %s", p.runID, ctx.Err(), where))
 		return "canceled"
+	case decErr != nil && hintedTargetError(runErr, exitErr, decErr, p.scrub):
+		// The decoder only passed the target's error on (the pipe was closed with it), and that
+		// error carries a hint after a blank line. Show it once, paragraphs apart, with the
+		// artifacts line after the last command.
+		head, hint, _ := strings.Cut(p.scrub.String(runErr.Error()), "\n\n")
+		resp.Diagnostics.AddError("Cannot read the worker output stream",
+			fmt.Sprintf("Run %s (worker exit code %d): %s.\n\n%s\n\n%s", p.runID, code, head, hint, where))
+		return "error"
 	case decErr != nil:
 		cause := ""
 		if runErr != nil && exitErr == nil && !errors.Is(runErr, context.Canceled) {
@@ -1032,7 +1040,15 @@ func (a *playbookRunAction) report(ctx context.Context, p *runPlan, res stream.R
 			fmt.Sprintf("Run %s (worker exit code %d): %s.%s%s\n\n%s", p.runID, code, p.scrub.String(decErr.Error()), cause, stderr, where))
 		return "error"
 	case runErr != nil && exitErr == nil:
-		resp.Diagnostics.AddError("Playbook run failed to execute", fmt.Sprintf("Run %s on the %s target: %s. %s", p.runID, p.target.Kind, p.scrub.String(runErr.Error()), where))
+		msg := p.scrub.String(runErr.Error())
+		// A target error can carry a hint after a blank line (the container target's loopback
+		// registry hint, with indented command lines). Keep the paragraphs apart and put the
+		// artifacts line after them, so a command never ends in ". Artifacts: ...".
+		if head, hint, ok := strings.Cut(msg, "\n\n"); ok {
+			resp.Diagnostics.AddError("Playbook run failed to execute", fmt.Sprintf("Run %s on the %s target: %s.\n\n%s\n\n%s", p.runID, p.target.Kind, head, hint, where))
+			return "error"
+		}
+		resp.Diagnostics.AddError("Playbook run failed to execute", fmt.Sprintf("Run %s on the %s target: %s. %s", p.runID, p.target.Kind, msg, where))
 		return "error"
 	}
 
@@ -1103,4 +1119,14 @@ func (a *playbookRunAction) lineageWarning(ctx context.Context, p *runPlan, x li
 		detail += " Build the EE with ansible_execution_environment include_lineage_plugin = true."
 	}
 	resp.Diagnostics.AddWarning("Run lineage unavailable", detail)
+}
+
+// hintedTargetError reports whether runErr is a target error (not the worker's exit) whose text
+// has a hint after a blank line and which the decode error decErr merely carries.
+func hintedTargetError(runErr error, exitErr *exec.ExitError, decErr error, scrub *runScrubber) bool {
+	if runErr == nil || exitErr != nil || errors.Is(runErr, context.Canceled) {
+		return false
+	}
+	runText := scrub.String(runErr.Error())
+	return strings.Contains(runText, "\n\n") && strings.Contains(scrub.String(decErr.Error()), runText)
 }

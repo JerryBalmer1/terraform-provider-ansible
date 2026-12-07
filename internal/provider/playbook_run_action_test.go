@@ -823,3 +823,60 @@ func TestPlaybookRunRegistryAuthReachesContainerTarget(t *testing.T) {
 		})
 	}
 }
+
+// A pull error with the loopback hint is several paragraphs. Both diagnostics that carry a target
+// error keep them apart and keep the artifacts line out of the last command.
+func TestPlaybookRunTargetErrorHintRendering(t *testing.T) {
+	const ref = "127.0.0.1:59007/team/ee:1"
+	cause := errors.New(`Error response from daemon: Get "http://127.0.0.1:59007/v2/": dial tcp 127.0.0.1:59007: connect: connection refused`)
+	hint := container.LoopbackHint(ref, cause)
+	if hint == "" {
+		t.Fatal("no hint for a refused loopback pull")
+	}
+	targetErr := fmt.Errorf("container target: pull image %s: %w\n\n%s", ref, cause, hint)
+	lastCommand := "  'Engine side:'; docker run --rm --network host busybox netstat -tln"
+	cases := map[string]struct {
+		output  []byte
+		summary string
+		prefix  string
+	}{
+		// The stream is empty, as when the pull fails before the worker starts.
+		"no output": {nil, "Cannot read the worker output stream", "Run e1 (worker exit code -1): container target: pull image " + ref},
+		// A complete stream, then the target reports the error.
+		"complete stream": {[]byte(`{"eof": true}` + "\n"), "Playbook run failed to execute", "Run e1 on the container target: container target: pull image " + ref},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			tgt := &fakeTarget{output: tc.output, code: -1, err: targetErr}
+			a := &playbookRunAction{deps: runDependencies}
+			rec := &fakeRecorder{}
+			a.deps.encode = rec.encode
+			a.deps.decode = fakeDecode
+			a.deps.newTarget = func(runTargetConfig) (exec.Target, error) { return tgt, nil }
+			resp := &action.InvokeResponse{}
+			a.execute(context.Background(), &runPlan{
+				runID: "e1", dir: filepath.Join(t.TempDir(), "e1"),
+				dd:     datadir.DataDir{Project: os.DirFS(writeProject(t))},
+				target: runTargetConfig{Kind: runTargetContainer}, scrub: newRunScrubber(nil),
+			}, resp)
+			errs := resp.Diagnostics.Errors()
+			if len(errs) != 1 || errs[0].Summary() != tc.summary {
+				t.Fatalf("diags: %v", resp.Diagnostics)
+			}
+			detail := errs[0].Detail()
+			if !strings.Contains(detail, tc.prefix) {
+				t.Errorf("detail lacks %q:\n%s", tc.prefix, detail)
+			}
+			if !strings.Contains(detail, "connection refused.\n\nHint: the Docker Engine tried to connect to 127.0.0.1:59007") {
+				t.Errorf("the hint does not start its own paragraph after the engine error:\n%s", detail)
+			}
+			if !strings.Contains(detail, lastCommand+"\n\nArtifacts: ") {
+				t.Errorf("the artifacts line does not follow the last command after a blank line:\n%s", detail)
+			}
+			if n := strings.Count(detail, "Hint: "); n != 1 {
+				t.Errorf("the hint appears %d times, want once:\n%s", n, detail)
+			}
+			t.Logf("detail:\n%s", detail)
+		})
+	}
+}

@@ -72,6 +72,8 @@ With the override in place, run `terraform plan` without `init`.
 
 ## Checks before staging
 
+Opt-in gated tests (`Invoke-Build Gated -Gate ...`; the list is the `$gates` table in `.build.ps1`): Exec, Runner, EEBuild, E2E, Content, Drift, SSH and Registry. SSH is not in the default `-Gate` list. Registry (`ANSIBLE_EXEC_REGISTRY_TEST`, authenticated registry pull) is, and runs on Docker Desktop because the test publishes its registry on a fixed port ([experiment 05](docs/experiments/05-docker-desktop-published-ports.md)).
+
 ```powershell
 Invoke-Build            # Build, Lint, Test
 Invoke-Build Docs       # tfplugindocs generate + validate, then tools/genskill

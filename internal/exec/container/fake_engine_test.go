@@ -33,6 +33,9 @@ type fakeDocker struct {
 
 	// Behaviour knobs, set before the test calls the target.
 	pullStatus int // non-zero: image pull answers with this status
+	// pullMessage replaces the default failure text of a failed pull and of a failed distribution inspect.
+	pullMessage string
+	distStatus  int // non-zero: distribution inspect answers with this status (0 = 200)
 	// pullEchoAuth makes a failed pull put the decoded X-Registry-Auth in its message, the way
 	// a careless registry could, so a test can prove the target does not pass it on.
 	pullEchoAuth bool
@@ -248,6 +251,16 @@ func (f *fakeDocker) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSON(w, 200, map[string]string{"Id": "sha256:feed"})
+	case len(parts) >= 3 && parts[0] == "distribution" && parts[len(parts)-1] == "json" && r.Method == http.MethodGet:
+		if f.distStatus != 0 {
+			msg := "registry refused"
+			if f.pullMessage != "" {
+				msg = f.pullMessage
+			}
+			writeErr(w, f.distStatus, msg)
+			return
+		}
+		writeJSON(w, 200, map[string]any{"Descriptor": map[string]any{"mediaType": "application/vnd.oci.image.index.v1+json", "digest": "sha256:feed", "size": 1}, "Platforms": []any{}})
 	case path == "/images/create" && r.Method == http.MethodPost:
 		seen := pullAuthSeen{}
 		if vals := r.Header.Values("X-Registry-Auth"); len(vals) > 0 {
@@ -261,6 +274,9 @@ func (f *fakeDocker) serve(w http.ResponseWriter, r *http.Request) {
 		f.mu.Unlock()
 		if f.pullStatus != 0 {
 			msg := "pull access denied"
+			if f.pullMessage != "" {
+				msg = f.pullMessage
+			}
 			if f.pullEchoAuth {
 				msg += " for " + seen.Decoded.Username + ":" + seen.Decoded.Password + " (" + seen.Raw + ")"
 			}
