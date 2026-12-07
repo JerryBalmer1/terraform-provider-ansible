@@ -3,8 +3,8 @@
 # Tasks: Build, Lint, Test (-Run) (default: all three), Sdk (vet, lint, tests and schema drift
 # for the sdk/ module; Lint and Test depend on it), Docs, Install, Validate, TestAcc (-Run,
 # -E2EImage), EEImage (-EEImageTag), Harness (-EEImageTag), Gated (-Gate, -E2EImage, -LogPath), Mutation
-# (-Package, -MinEfficacy, -MutationTimeoutMinutes, -GremlinsTimeoutMinutes, -StaleMinutes), Containers (-StaleMinutes) and
-# Sweep (-StaleMinutes) for leaked test containers, ScriptTest (Pester tests of tools/sweep).
+# (-Package, -Changed, -Base, -MinEfficacy, -MutationTimeoutMinutes, -GremlinsTimeoutMinutes, -StaleMinutes), Containers (-StaleMinutes) and
+# Sweep (-StaleMinutes) for leaked test containers, ScriptTest (Pester tests of tools/sweep, tools/gated and tools/mutation).
 # InvokeBuild must already be installed (Install-Module InvokeBuild -Scope CurrentUser); this
 # script never installs anything when it is loaded.
 [CmdletBinding()]
@@ -48,6 +48,19 @@ param(
     [string[]]
     $Package = @('./internal/exec', './internal/runner/events'),
 
+    # Mutation: mutate only the non-test Go files of each package that changed since -Base (added,
+    # modified or renamed; committed, uncommitted or untracked), by passing gremlins every other file
+    # in the package as --exclude-files. A package with no changed file is reported and passes
+    # without running gremlins. The efficacy gate applies to the restricted run as it does to a full
+    # one. Without the switch the whole package is mutated, as before.
+    [switch]
+    $Changed,
+
+    # Mutation -Changed: the ref changed files are measured against. Empty (the default) means HEAD~1
+    # when the current branch is main, else the merge base of HEAD and origin/main.
+    [string]
+    $Base = '',
+
     # Mutation: the least test efficacy, in percent (killed / (killed + lived)), every package must
     # reach.
     [double]
@@ -79,6 +92,9 @@ $GolangciLint = 'github.com/golangci/golangci-lint/v2/cmd/golangci-lint@' + (Sel
 
 # One gate of the Gated task (Invoke-GatedGate), kept apart so Pester can test it.
 . (Join-Path $PSScriptRoot 'tools' 'gated' 'Gated.ps1')
+
+# File selection for Mutation -Changed (Resolve-MutationBase, Get-ChangedGoFile, Get-MutationExcludePattern).
+. (Join-Path $PSScriptRoot 'tools' 'mutation' 'Mutation.ps1')
 
 # Mutation testing, run through go run so nothing is installed.
 $Gremlins = 'github.com/go-gremlins/gremlins/cmd/gremlins@v0.7.0'
@@ -355,6 +371,13 @@ function Invoke-Timed {
 # started or older than -StaleMinutes, and prints them; a sweep failure fails the task with its
 # reason. The task throws when any package is under -MinEfficacy (default 70)
 # or has no covered mutant. Slow: minutes per package. Opt-in: not part of the default task.
+#
+# -Changed restricts each package to the non-test Go files changed since -Base (tools/mutation/Mutation.ps1):
+# gremlins gets every other file of the package as --exclude-files (-E), the one file filter v0.7.0
+# has. Coverage and each mutant's test run still use the package's whole test suite, so the saving
+# is in the number of mutants, not in the cost of one. A package with no changed file is reported
+# and skipped (no baseline, no gremlins) and counts as passing; a changed file with no covered mutant
+# still fails the gate, as it does without the switch.
 task Mutation {
     docker version --format '{{.Server.Version}}' *> $null
     $dockerUp = ($LASTEXITCODE -eq 0)
@@ -384,10 +407,24 @@ task Mutation {
     # Lists, not arrays: Use-Terraform runs the body in a child scope, where += would only change a copy.
     $rows = [System.Collections.Generic.List[object]]::new()
     $failed = [System.Collections.Generic.List[string]]::new()
+    $skipped = [System.Collections.Generic.List[string]]::new()
+    $mutBase = if ($Changed) { Resolve-MutationBase -Base $Base } else { '' }
+    if ($Changed) { Write-Host "mutation -Changed: files changed since $mutBase" -ForegroundColor Cyan }
     try {
         Use-Terraform {
             foreach ($pkg in $Package) {
                 try {
+                    $excludePattern = $null
+                    if ($Changed) {
+                        $changedFiles = @(Get-ChangedGoFile -Base $mutBase -Package $pkg)
+                        if (-not $changedFiles) {
+                            Write-Host "== mutation ${pkg}: no non-test Go file changed since $mutBase; nothing to mutate, gremlins not run." -ForegroundColor Cyan
+                            $skipped.Add($pkg)
+                            continue
+                        }
+                        Write-Host "== mutation ${pkg}: restricted to $($changedFiles.Count) changed file(s): $($changedFiles -join ', ')" -ForegroundColor Cyan
+                        $excludePattern = Get-MutationExcludePattern -PackageDir (Join-Path $PSScriptRoot ($pkg -replace '^\./', '')) -Changed $changedFiles
+                    }
                     $slug = ($pkg -replace '[^A-Za-z0-9]+', '-').Trim('-')
                     $json = Join-Path $outDir "$slug.json"
                     $gated = $false
@@ -405,7 +442,9 @@ task Mutation {
                     }
                     Set-Gates $gated
                     Write-Host "== mutation $pkg (workers 2, min efficacy $MinEfficacy%, $(if ($gated) { 'gated' } else { 'ungated' }), timeout $gremlinsTimeout min)" -ForegroundColor Cyan
-                    $g = Invoke-Timed -File 'go' -ArgumentList @('run', $Gremlins, 'unleash', $pkg, '--workers', '2', '-o', $json) -TimeoutMinutes $gremlinsTimeout -LogPath (Join-Path $outDir "$slug-gremlins.log")
+                    $gremlinsArgs = @('run', $Gremlins, 'unleash', $pkg, '--workers', '2', '-o', $json)
+                    if ($excludePattern) { $gremlinsArgs += @('-E', $excludePattern) }
+                    $g = Invoke-Timed -File 'go' -ArgumentList $gremlinsArgs -TimeoutMinutes $gremlinsTimeout -LogPath (Join-Path $outDir "$slug-gremlins.log")
                     if ($g.TimedOut) {
                         $failed.Add("$pkg (gremlins timed out after $gremlinsTimeout min)")
                         continue
@@ -447,7 +486,8 @@ task Mutation {
     $rows | Format-Table -AutoSize | Out-Host
     Write-Host "gremlins result files: $outDir"
     if ($failed.Count) { throw "mutation efficacy gate failed: $($failed -join ', ')" }
-    Write-Host "mutation efficacy is at least $MinEfficacy% for: $($Package -join ', ')." -ForegroundColor Green
+    if ($skipped.Count) { Write-Host "mutation -Changed: no changed non-test Go file, gremlins not run, for: $($skipped -join ', ')." -ForegroundColor Green }
+    if ($rows.Count) { Write-Host "mutation efficacy is at least $MinEfficacy% for: $(@($rows | ForEach-Object Package) -join ', ')." -ForegroundColor Green }
 }
 
 # Lists the test worker containers (worker label, any root run id) with their root run id, age and
