@@ -54,14 +54,18 @@ type runDeps struct {
 	// localPlugin reports whether the local ansible-runner has the lineage
 	// plugin.
 	localPlugin func(ctx context.Context, runnerPath string) (bool, error)
-	goos        string
+	// inspectImage asks a Docker Engine whether it has an image and can reach
+	// its registry (ansible_controller_runtime).
+	inspectImage func(ctx context.Context, host, ref string) (container.ImageStatus, error)
+	goos         string
 }
 
 var runDependencies = runDeps{
-	encode:      stream.Encode,
-	decode:      stream.Decode,
-	newTarget:   runNewTarget,
-	probeEngine: container.Probe,
+	encode:       stream.Encode,
+	decode:       stream.Decode,
+	newTarget:    runNewTarget,
+	probeEngine:  container.Probe,
+	inspectImage: container.InspectImage,
 	localPlugin: func(ctx context.Context, runnerPath string) (bool, error) {
 		return (&local.Target{RunnerPath: runnerPath}).LineagePluginInstalled(ctx)
 	},

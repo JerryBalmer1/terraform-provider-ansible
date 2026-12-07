@@ -116,8 +116,6 @@ func TestPullHintForLoopbackRegistries(t *testing.T) {
 				"experiment 05",
 				"docs/experiments/05-docker-desktop-published-ports.md",
 				"-p 127.0.0.1:" + c.wantPort + ":5000",
-				"host.docker.internal:" + c.wantPort,
-				"insecure-registries",
 				"docker port $c",
 				"docker run --rm --network host busybox netstat -tln",
 				"the provider changes nothing",
@@ -134,9 +132,16 @@ func TestPullHintForLoopbackRegistries(t *testing.T) {
 					indented = append(indented, strings.TrimSpace(line))
 				}
 			}
+			// No host.docker.internal / insecure-registries workaround: measured in experiment 05, it
+			// cannot work for an engine-chosen port (applying the engine config restarts the engine,
+			// which picks a new port).
+			for _, banned := range []string{"host.docker.internal", "insecure-registries", "Fix 2"} {
+				if strings.Contains(hint, banned) {
+					t.Errorf("hint mentions %q: %s", banned, hint)
+				}
+			}
 			wantCmds := []string{
 				"docker run -d --name registry -p 127.0.0.1:" + c.wantPort + ":5000 registry:2",
-				"{ \"insecure-registries\": [\"host.docker.internal:" + c.wantPort + "\"] }",
 				"$c = '<registry container name>'",
 				"'Windows side: ' + (docker port $c)",
 				"'Engine side:'; docker run --rm --network host busybox netstat -tln",
@@ -220,7 +225,7 @@ func TestLoopbackHintDirect(t *testing.T) {
 	}
 	// Without a port in the reference or in the error text, the fix uses the registry default.
 	h := LoopbackHint("localhost/x:1", errors.New("connection refused"))
-	for _, want := range []string{"tried to connect to localhost,", "-p 127.0.0.1:5000:5000", "host.docker.internal:<port>"} {
+	for _, want := range []string{"tried to connect to localhost,", "-p 127.0.0.1:5000:5000"} {
 		if !strings.Contains(h, want) {
 			t.Errorf("hint lacks %q:\n%s", want, h)
 		}

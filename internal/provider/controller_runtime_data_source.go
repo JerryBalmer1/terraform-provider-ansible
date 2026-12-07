@@ -12,7 +12,6 @@ import (
 	tfpath "github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
-	"github.com/JerryBalmer1/terraform-provider-ansible/internal/exec/container"
 	"github.com/JerryBalmer1/terraform-provider-ansible/internal/exec/receptor"
 )
 
@@ -35,10 +34,6 @@ func NewControllerRuntimeDataSource() datasource.DataSource {
 }
 
 const runProbeTimeout = 10 * time.Second
-
-// inspectImage asks a Docker Engine whether it has an image and can reach its registry. It is a
-// variable so tests can replace it; the other probes live in runDeps (run_common.go).
-var inspectImage = container.InspectImage
 
 type controllerRuntimeModel struct {
 	ExecutionTarget   types.String `tfsdk:"execution_target"`
@@ -200,7 +195,7 @@ func (d *controllerRuntimeDataSource) Read(ctx context.Context, req datasource.R
 func (d *controllerRuntimeDataSource) checkImage(ctx context.Context, m *controllerRuntimeModel) string {
 	ictx, cancel := context.WithTimeout(ctx, runProbeTimeout)
 	defer cancel()
-	st, err := inspectImage(ictx, m.EngineHost.ValueString(), m.Image.ValueString())
+	st, err := d.deps.inspectImage(ictx, m.EngineHost.ValueString(), m.Image.ValueString())
 	if err != nil {
 		return fmt.Sprintf("cannot ask the Docker Engine about image %s: %v", m.Image.ValueString(), err)
 	}

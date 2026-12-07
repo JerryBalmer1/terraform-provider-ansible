@@ -296,7 +296,8 @@ task Gated {
         Registry = @{ Env = @{ ANSIBLE_EXEC_REGISTRY_TEST = '1' }; Pkg = './internal/exec/container/'; Run = 'TestDockerRegistryAuth' }
         SSH     = @{ Env = @{ ANSIBLE_ACC_SSH = '1'; ANSIBLE_E2E_IMAGE = $image }; Pkg = './internal/provider/'; Run = 'TestAccSSHTargetsE2E' }
     }
-    $failed = @()
+    # A list, not an array: Use-Terraform runs the body in a child scope, where += would only change a copy.
+    $failed = [System.Collections.Generic.List[string]]::new()
     Use-Terraform {
         foreach ($name in $gates.Keys | Where-Object { $Gate -contains $_ }) {
             $g = $gates[$name]
@@ -315,10 +316,10 @@ task Gated {
                 $rc = $LASTEXITCODE
                 $skipped = @($teed | Where-Object { "$_" -match '^\s*--- SKIP' })
                 if ($rc -ne 0) {
-                    $failed += "$name (exit $rc)"
+                    $failed.Add("$name (exit $rc)")
                 }
                 elseif ($skipped) {
-                    $failed += "$name (skipped: $((($skipped | ForEach-Object { "$_".Trim() }) -join '; ')))"
+                    $failed.Add("$name (skipped: $((($skipped | ForEach-Object { "$_".Trim() }) -join '; ')))")
                 }
             }
             finally {
@@ -326,7 +327,7 @@ task Gated {
             }
         }
     }
-    if ($failed) { throw "gated tests failed: $($failed -join ', ')" }
+    if ($failed.Count) { throw "gated tests failed: $($failed -join ', ')" }
     Write-Host "gated tests pass: $($Gate -join ', ')." -ForegroundColor Green
 }
 

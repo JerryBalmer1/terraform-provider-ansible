@@ -55,7 +55,32 @@ Earlier run, `diag-docker-loopback.txt`, same pattern with two registries: Windo
 - Established (observed): for an engine-chosen port, Windows and the engine namespace use different numbers, `docker port` reports only the Windows one, and the engine's own dials need the engine-side one. For a fixed port both numbers are equal.
 - Inferred, not measured: that Docker Desktop's backend (`com.docker.backend`, `wslrelay`) forwards the Windows port to the VM-side port, and why the engine-chosen number differs. Whether a fixed port is exactly mirrored by design or by luck was not tested beyond port 5077.
 - The engine-side port came from a before/after diff of listeners with one registry running; with unrelated containers starting at the same time the diff could be ambiguous. The loopback run corroborates it with two registries (32770 loopback-bound, 32769 any-bound).
-- Workaround seen working but not recorded as a script here: `host.docker.internal:<Windows port>` answers from inside the engine (loopback.txt). It also needs the engine to accept plain HTTP for that host, which is not in the insecure registry list above.
+- Workaround `host.docker.internal:<Windows port>` plus an `insecure-registries` entry: measured on 2026-12-06, see "Measurement: host.docker.internal and insecure-registries". It works for a fixed port and cannot be set up for an engine-chosen port.
+
+## Measurement: host.docker.internal and insecure-registries
+
+Run on 2026-12-06, same machine and versions as Setup (Docker Desktop 4.78.0, engine 29.5.3, client 29.5.3). Question: can the engine push to and pull from a registry published on an engine-chosen port by addressing it as `host.docker.internal:<Windows port>` and listing that address in `insecure-registries`? (This was "Fix 2" of the pull-error hint.) Engine config file: `C:\Users\jlbal\.docker\daemon.json`; its original was copied to `temp\daemon.json.orig` (sha256 `9D5E8407...886F09`, no `insecure-registries` key) and restored at the end.
+
+| Step | Command | Result |
+|---|---|---|
+| 1 | `docker run -d --name tpa-exp05 --restart always -p 127.0.0.1::5000 registry:2.8.3`, then `docker port tpa-exp05` | `5000/tcp -> 127.0.0.1:55530`; `GET http://127.0.0.1:55530/v2/` from Windows: 200 |
+| 2, control, config unchanged | `docker tag busybox:1.37 host.docker.internal:55530/diag/b:1`; `docker push host.docker.internal:55530/diag/b:1` | `Get "https://host.docker.internal:55530/v2/": http: server gave HTTP response to HTTPS client` (the engine reached the registry but will not use plain HTTP) |
+| 3 | `daemon.json` gets `"insecure-registries": ["host.docker.internal:55530"]`; `docker desktop restart`; `docker info` | the entry is listed, `Secure: false`. `docker port tpa-exp05` now reports `127.0.0.1:53897`: **the engine-chosen port changed with the restart** |
+| 4 | `docker push host.docker.internal:53897/diag/b:1` (current port, no entry) | the same HTTPS-to-HTTP error as in step 2 |
+| 5 | `docker push host.docker.internal:55530/diag/b:1` (old port, entry present) | `denied: connecting to host.docker.internal:55530: connecting to localhost:55530: dial tcp [::1]:55530: connectex: No connection could be made because the target machine actively refused it.` Docker Desktop forwards `host.docker.internal:<port>` to Windows `localhost:<port>`, and nothing listens on 55530 any more |
+| 6 | second registry `docker run -d --name tpa-exp05-fixed --restart always -p 127.0.0.1:5078:5000 registry:2.8.3`; `daemon.json` insecure list = `host.docker.internal:53897` and `host.docker.internal:5078`; `docker desktop restart`; `docker ps` | fixed registry still `127.0.0.1:5078->5000/tcp`; engine-chosen registry now `127.0.0.1:57419->5000/tcp`: **changed again** (55530, 53897, 57419) |
+| 7 | `docker tag busybox:1.37 host.docker.internal:5078/diag/b:1`; `docker push host.docker.internal:5078/diag/b:1` | pushed, `digest: sha256:63bb1322b9692d0a4ba0084a8168277d767a73048fc79a4869b912fe32d26bee` |
+| 8 | `docker rmi host.docker.internal:5078/diag/b:1`; `docker pull host.docker.internal:5078/diag/b:1` | `Status: Downloaded newer image for host.docker.internal:5078/diag/b:1`; the same digest |
+| 9 | `docker push host.docker.internal:57419/diag/b:1` (engine-chosen, current port, no entry) | the same HTTPS-to-HTTP error |
+
+Restore: both test containers and the tagged images were removed, `Copy-Item temp\daemon.json.orig` over `daemon.json`, `docker desktop restart`. The SHA-256 of the restored file equals the original's (`9D5E8407F2B1DF733991A4EB86CF2244352ECC4ADB8F93AF27E1375098886F09`), `fc.exe` reports no differences, and `docker info` lists only `hubproxy.docker.internal:5555` as an insecure registry again (plus the CIDRs `::1/128` and `127.0.0.0/8`).
+
+**Result.**
+
+- The address works: with a matching entry, push and pull through `host.docker.internal:5078` both succeeded (steps 7 and 8). Registry `registry:2.8.3`, one run.
+- It cannot be set up for the case the hint is about, an engine-chosen port. The entry has to name the port, applying the engine config restarts the engine, and the restart made Docker Desktop choose a new port for the registry both times (steps 3 and 6; two restarts, so not a statistical claim). By the time the entry exists, the registry is on a different port. Removing and recreating the container would also give a new engine-chosen port (not separately measured). Only an address that does not depend on the engine's choice, a fixed port, works, and for a fixed port `-p 127.0.0.1:<port>:5000` already works with no change to the engine config (see "Fixed port").
+- Decision: the pull-error hint no longer offers this as a fix. `internal/exec/container/loopback.go` prints only the fixed-port fix.
+- Not tested: an `insecure-registries` CIDR entry for the IP that `host.docker.internal` resolves to (it would match any port; that IP was not looked up); a registry started without `--restart always` (its port after a restart); whether Settings, Docker Engine behaves differently from editing the file.
 
 ## Not tested
 

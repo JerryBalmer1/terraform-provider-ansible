@@ -145,22 +145,20 @@ func TestAccControllerRuntime_planRejections(t *testing.T) {
 func TestAccControllerRuntime_image(t *testing.T) {
 	const loopbackReason = "the Docker Engine could not reach the registry for 127.0.0.1:59007/x:1: connection refused\n\nHint: example hint"
 	var asked []string
-	saved := inspectImage
-	t.Cleanup(func() { inspectImage = saved })
-	inspectImage = func(_ context.Context, host, ref string) (container.ImageStatus, error) {
-		asked = append(asked, ref)
-		switch ref {
-		case "present.example/x:1":
-			return container.ImageStatus{Present: true}, nil
-		case "answers.example/x:1":
-			return container.ImageStatus{RegistryChecked: true, RegistryReachable: true}, nil
-		case "127.0.0.1:59007/x:1":
-			return container.ImageStatus{RegistryChecked: true, Reason: loopbackReason}, nil
-		}
-		return container.ImageStatus{}, errors.New("engine says no")
-	}
 	withRunDeps(t, func(d *runDeps) {
 		d.goos = "linux"
+		d.inspectImage = func(_ context.Context, host, ref string) (container.ImageStatus, error) {
+			asked = append(asked, ref)
+			switch ref {
+			case "present.example/x:1":
+				return container.ImageStatus{Present: true}, nil
+			case "answers.example/x:1":
+				return container.ImageStatus{RegistryChecked: true, RegistryReachable: true}, nil
+			case "127.0.0.1:59007/x:1":
+				return container.ImageStatus{RegistryChecked: true, Reason: loopbackReason}, nil
+			}
+			return container.ImageStatus{}, errors.New("engine says no")
+		}
 		d.probeEngine = func(_ context.Context, host string) (container.EngineInfo, error) {
 			os := "linux"
 			if host == "tcp://windows:1" {

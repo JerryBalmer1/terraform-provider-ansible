@@ -96,18 +96,16 @@ func LoopbackHint(ref string, cause error) string {
 	if !strings.Contains(strings.ToLower(cause.Error()), "refused") {
 		outcome = "got no answer in time"
 	}
-	fixedPort, dockerHostPort := "5000", "<port>"
+	fixedPort := "5000"
 	if port != "" {
-		fixedPort, dockerHostPort = port, port
+		fixedPort = port
 	}
 
 	var b strings.Builder
 	fmt.Fprintf(&b, "Hint: the Docker Engine tried to connect to %s, the registry address in the image name, and the connection %s. The engine connects from its own network, not from this machine. On Docker Desktop that network is a VM, so 127.0.0.1 there is the VM and not your computer.\n\n", dialled, outcome)
 	b.WriteString("Known cause on Docker Desktop: a registry container published with a host port that the engine chose (for example -p 127.0.0.1::5000, or -P) gets one port number on Windows and a different one inside the VM, and docker port shows only the Windows one. The engine can only reach the registry on the VM-side number (experiment 05, docs/experiments/05-docker-desktop-published-ports.md in the provider repository).\n\n")
-	b.WriteString("Fix 1: publish the registry on a fixed host port, so both sides use the same number, and use that address in the image name. Run it yourself (stop the old registry container first if it holds the name); the provider changes nothing on this machine:\n\n")
+	b.WriteString("Fix: publish the registry on a fixed host port, so both sides use the same number, and use that address in the image name. Run it yourself (stop the old registry container first if it holds the name); the provider changes nothing on this machine:\n\n")
 	fmt.Fprintf(&b, "  docker run -d --name registry -p 127.0.0.1:%s:5000 registry:2\n\n", fixedPort)
-	b.WriteString("Fix 2: use host.docker.internal:<port from docker port> as the registry address in the image name, and add that address to the engine's insecure registries (Docker Desktop, Settings, Docker Engine):\n\n")
-	fmt.Fprintf(&b, "  { \"insecure-registries\": [\"host.docker.internal:%s\"] }\n\n", dockerHostPort)
 	b.WriteString("To see both port numbers, run this in PowerShell. The first line is the port on Windows; the listing is what the engine itself listens on, and a registry port that is in the listing but not in the first line is the engine-side one:\n\n")
 	b.WriteString("  $c = '<registry container name>'\n")
 	b.WriteString("  'Windows side: ' + (docker port $c)\n")
