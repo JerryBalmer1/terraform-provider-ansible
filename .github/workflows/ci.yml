@@ -5,7 +5,8 @@
 # ANSIBLE_EXEC_DOCKER_TEST, ANSIBLE_RUNNER_DOCKER_TEST, ANSIBLE_EE_BUILD, CONTENT_NETWORK,
 # ANSIBLE_BUILDER_DRIFT), the same ones `Invoke-Build Gated` runs, plus ANSIBLE_EXEC_REGISTRY_TEST
 # (authenticated registry pull).
-# The podman job repeats the Exec and Runner gates against Podman's socket, rootful and rootless (measurement only).
+# The podman job repeats all eight opt-in gates against Podman's socket, rootful and rootless, each gate as its
+# own step (measurement only; docs/experiments/06-podman-compatibility.md lists what each step is expected to do).
 name: CI
 
 on:
@@ -219,8 +220,10 @@ jobs:
           fi
           bash tools/ci/no-skips.sh gated.log
 
-  # Lane G (docs/research/00-synthesis.md; results in docs/experiments/04-podman-socket.md): runs the Exec and Runner
-  # gates against Podman's Docker-compatible API socket instead of Docker, rootful and rootless.
+  # Lane G (docs/research/00-synthesis.md; results in docs/experiments/04-podman-socket.md): runs the eight gates
+  # (Exec, Runner, EEBuild, E2E, Content, Drift, SSH, Registry) against Podman's Docker-compatible API socket
+  # instead of Docker, rootful and rootless. Experiment 04 measured Exec and Runner; the other six were added with
+  # experiment 06, which holds the predicted outcome of every step.
   # Measurement only: continue-on-error keeps a failure here from turning the workflow red or
   # blocking a release, so read the job logs for the per-test results. Podman is not installed by
   # this job; ubuntu-24.04 lists it among its installed tools
@@ -234,7 +237,10 @@ jobs:
   # everything as root. Steps after the socket use `if: always()` so one failure never hides the
   # next gate.
   podman:
-    name: podman ${{ matrix.mode }} (exec and runner gates)
+    name: podman ${{ matrix.mode }} (all gates)
+    # The EE image the SSH gate runs workers from is the one the ee job built, loaded into Podman's
+    # storage below, so this job waits for it. If the ee job fails, this job is skipped.
+    needs: ee
     runs-on: ubuntu-24.04
     continue-on-error: true
     strategy:
@@ -247,6 +253,12 @@ jobs:
       # (the first run's runner gate got "Trying to pull docker.io/library/tpa-runner-capture").
       # The runner gate tests read it from ANSIBLE_RUNNER_DOCKER_IMAGE.
       PODMAN_CAPTURE_IMAGE: localhost/tpa-runner-capture:podman
+      # `docker build` (E2E, EEBuild, SSH gates) goes through the docker CLI to Podman's socket. The
+      # CLI picks BuildKit by default, and Podman's compat API answers _ping with an empty
+      # BuildKit-Version header (v4.9.3 pkg/api/handlers/compat/ping.go) and has no /session or /grpc
+      # route in register_images.go, so the classic builder (POST /build) is requested explicitly.
+      # Whether the CLI would have tried BuildKit anyway was not measured.
+      DOCKER_BUILDKIT: "0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -377,6 +389,92 @@ jobs:
           echo "ANSIBLE_RUNNER_DOCKER_IMAGE=$ANSIBLE_RUNNER_DOCKER_IMAGE"
           go test ./internal/runner/stream/ -run Docker -count=1 -v -timeout 60m 2>&1 | tee runner.log
           bash tools/ci/no-skips.sh runner.log
+
+      # The EE image the ee job built (same artifact the acceptance job loads), put into Podman's
+      # storage. `docker save` output loads with `podman load`; the image lands as
+      # localhost/tfansible-test-ee:dev, which is the name the gates below are given.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: always()
+        with:
+          name: tfansible-test-ee
+
+      - name: podman load (EE image)
+        if: always()
+        run: |
+          P=(podman)
+          if [ "$PODMAN_MODE" = rootful ]; then P=(sudo podman); fi
+          gunzip -c tfansible-test-ee.tar.gz | "${P[@]}" load
+          "${P[@]}" image inspect --format '{{.Id}}' localhost/tfansible-test-ee:dev
+
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        if: always()
+        with:
+          terraform_version: latest
+          terraform_wrapper: false
+
+      # EEBuild: renders an EE context and builds it with `docker build` (the docker CLI, through the socket).
+      - name: go test (EEBuild gate)
+        if: always()
+        env:
+          ANSIBLE_EE_BUILD: "1"
+        run: |
+          set -o pipefail
+          go test ./internal/provider/ -run TestExecutionEnvironmentDockerBuild -count=1 -v -timeout 30m 2>&1 | tee eebuild.log
+          bash tools/ci/no-skips.sh eebuild.log
+
+      # E2E: builds an EE with `docker build`, then runs a playbook in it through the container target.
+      - name: go test (E2E gate)
+        if: always()
+        env:
+          TF_ACC: "1"
+          ANSIBLE_ACC_E2E: "1"
+        run: |
+          set -o pipefail
+          go test ./internal/provider/ -run TestAccEndToEndBuildRunReadBack -count=1 -v -timeout 60m 2>&1 | tee e2e.log
+          bash tools/ci/no-skips.sh e2e.log
+
+      # Content: fetches from galaxy.ansible.com and github.com; no container engine involved.
+      - name: go test (Content gate)
+        if: always()
+        env:
+          CONTENT_NETWORK: "1"
+        run: |
+          set -o pipefail
+          go test ./internal/content/ -run TestNetwork -count=1 -v -timeout 30m 2>&1 | tee content.log
+          bash tools/ci/no-skips.sh content.log
+
+      # Drift: `docker run -v <tempdir>:/work` as container root, then chown to the invoking user's ids.
+      - name: go test (Drift gate)
+        if: always()
+        env:
+          ANSIBLE_BUILDER_DRIFT: "1"
+        run: |
+          set -o pipefail
+          go test ./internal/builder/ -run TestDrift -count=1 -v -timeout 30m 2>&1 | tee drift.log
+          bash tools/ci/no-skips.sh drift.log
+
+      # SSH: two sshd containers on a user-created network, workers join it by container name.
+      - name: go test (SSH gate)
+        if: always()
+        env:
+          TF_ACC: "1"
+          ANSIBLE_ACC_SSH: "1"
+          ANSIBLE_E2E_IMAGE: localhost/tfansible-test-ee:dev
+        run: |
+          set -o pipefail
+          go test ./internal/provider/ -run TestAccSSHTargetsE2E -count=1 -v -timeout 60m 2>&1 | tee ssh.log
+          bash tools/ci/no-skips.sh ssh.log
+
+      # Registry: password-protected registry:2.8.3 published on a fixed 127.0.0.1 port (above 1024,
+      # so rootless needs no sysctl), then pull and push through the engine.
+      - name: go test (Registry gate)
+        if: always()
+        env:
+          ANSIBLE_EXEC_REGISTRY_TEST: "1"
+        run: |
+          set -o pipefail
+          go test ./internal/exec/container/ -run TestDockerRegistryAuth -count=1 -v -timeout 30m 2>&1 | tee registry.log
+          bash tools/ci/no-skips.sh registry.log
 
       - name: podman service log
         if: always()
